@@ -1,0 +1,484 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../models/book.dart';
+import '../models/open_library_book.dart';
+import '../providers/books_provider.dart';
+import '../services/firestore_service.dart';
+import '../widgets/book_widgets.dart';
+import '../widgets/dialogs.dart';
+import 'book_search_screen.dart';
+
+/// Formulário único para adicionar e editar livros.
+/// Sem `book` é um livro novo; com `book` os campos vêm preenchidos.
+/// Ao gravar com sucesso, o ecrã fecha e devolve o livro gravado
+/// (útil ao editar: o ecrã de detalhe pode mostrar logo a versão nova).
+class AddEditBookScreen extends StatefulWidget {
+  const AddEditBookScreen({super.key, this.book});
+
+  final Book? book;
+
+  @override
+  State<AddEditBookScreen> createState() => _AddEditBookScreenState();
+}
+
+class _AddEditBookScreenState extends State<AddEditBookScreen> {
+  final _formKey = GlobalKey<FormState>();
+
+  // Estado local do formulário (setState): só interessa a este ecrã
+  // até o utilizador carregar em Save.
+  late final TextEditingController _titleController;
+  late final TextEditingController _authorController;
+  late final TextEditingController _pagesController;
+  late final TextEditingController _notesController;
+  late String _genre;
+  late final String _initialGenre; // para saber se o género foi alterado
+  late ReadingStatus _status;
+  late int _rating;
+  String? _coverUrl; // vem da Open Library
+  bool _isSaving = false;
+
+  bool get _isEditing => widget.book != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final book = widget.book;
+
+    _titleController = TextEditingController(text: book?.title ?? '');
+    _authorController = TextEditingController(text: book?.author ?? '');
+    _pagesController = TextEditingController(
+      text: book != null && book.pages > 0 ? book.pages.toString() : '',
+    );
+    _notesController = TextEditingController(text: book?.notes ?? '');
+
+    // Se o género guardado não estiver na lista, o Dropdown rebentava.
+    _initialGenre = book != null && kGenres.contains(book.genre)
+        ? book.genre
+        : 'Other';
+    _genre = _initialGenre;
+    _status = book?.status ?? ReadingStatus.wantToRead;
+    _rating = book?.rating ?? 0;
+    _coverUrl = book?.coverUrl;
+  }
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _authorController.dispose();
+    _pagesController.dispose();
+    _notesController.dispose();
+    super.dispose();
+  }
+
+  // ------------------------------------------------------------ VALIDAÇÃO
+
+  String? _validateRequired(String? value, String fieldName) {
+    if (value == null || value.trim().isEmpty) {
+      return '$fieldName is required';
+    }
+    return null;
+  }
+
+  String? _validatePages(String? value) {
+    if (value == null || value.trim().isEmpty) {
+      return 'Number of pages is required';
+    }
+    final pages = int.tryParse(value.trim());
+    if (pages == null) return 'Enter a whole number';
+    if (pages <= 0) return 'Must be greater than 0';
+    if (pages > 50000) return 'That seems too many pages';
+    return null;
+  }
+
+  // ------------------------------------------------------------ GRAVAR
+
+  /// Monta o Book a partir dos campos (já validados).
+  Book _buildBookFromForm() {
+    final now = DateTime.now();
+    final title = _titleController.text.trim();
+    final author = _authorController.text.trim();
+    final pages = int.parse(_pagesController.text.trim());
+    final notes = _notesController.text.trim();
+
+    // Ao editar, mantém o id e a data de criação originais.
+    // (Não usamos copyWith porque ele não consegue pôr a capa a null
+    // quando o utilizador a remove.)
+    final existing = widget.book;
+    return Book(
+      id: existing?.id,
+      title: title,
+      author: author,
+      genre: _genre,
+      pages: pages,
+      status: _status,
+      rating: _rating,
+      notes: notes,
+      coverUrl: _coverUrl,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    );
+  }
+
+  // ------------------------------------------------------- OPEN LIBRARY
+
+  /// Abre a pesquisa da Open Library e preenche o formulário
+  /// com o livro escolhido.
+  Future<void> _searchOpenLibrary() async {
+    final initialQuery = [
+      _titleController.text.trim(),
+      _authorController.text.trim(),
+    ].where((text) => text.isNotEmpty).join(' ');
+
+    final result = await Navigator.push<OpenLibraryBook>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => BookSearchScreen(initialQuery: initialQuery),
+      ),
+    );
+    if (result == null || !mounted) return;
+
+    setState(() {
+      _titleController.text = result.title;
+      if (result.authorText.isNotEmpty) {
+        _authorController.text = result.authorText;
+      }
+      // Se a Open Library não souber as páginas, mantém o que já estava
+      if (result.pages != null && result.pages! > 0) {
+        _pagesController.text = result.pages.toString();
+      }
+      _coverUrl = result.coverUrl(size: 'L') ?? _coverUrl;
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Details filled in. Check them and pick a genre.'),
+      ),
+    );
+  }
+
+  Future<void> _save() async {
+    // Fecha o teclado e mostra os erros de validação, se houver
+    FocusScope.of(context).unfocus();
+    if (!_formKey.currentState!.validate()) return;
+
+    if (_isEditing) {
+      final confirmed = await showConfirmDialog(
+        context,
+        title: 'Save changes?',
+        message: 'The changes to this book will be saved to your library.',
+        confirmLabel: 'Save',
+      );
+      if (!confirmed || !mounted) return;
+    }
+
+    // Guardados antes do await: depois dele o context pode já não ser válido
+    final provider = context.read<BooksProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+
+    final book = _buildBookFromForm();
+    setState(() => _isSaving = true);
+
+    try {
+      if (_isEditing) {
+        await provider.updateBook(book);
+      } else {
+        await provider.addBook(book);
+      }
+
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            _isEditing ? 'Changes saved' : '"${book.title}" added to library',
+          ),
+        ),
+      );
+      navigator.pop(book);
+    } on BookServiceException catch (e) {
+      if (e.isOffline) {
+        // Sem rede a escrita fica guardada no telemóvel e sincroniza depois,
+        // por isso fechamos o ecrã na mesma, só com um aviso.
+        messenger.showSnackBar(SnackBar(content: Text(e.message)));
+        navigator.pop(book);
+        return;
+      }
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      await showErrorDialog(context, e.message);
+    }
+  }
+
+  // ------------------------------------------------------------ SAIR
+
+  /// Há alterações por gravar em relação ao estado inicial?
+  bool _hasUnsavedChanges() {
+    final book = widget.book;
+    return _titleController.text.trim() != (book?.title ?? '') ||
+        _authorController.text.trim() != (book?.author ?? '') ||
+        _pagesController.text.trim() !=
+            (book != null && book.pages > 0 ? book.pages.toString() : '') ||
+        _notesController.text.trim() != (book?.notes ?? '') ||
+        _genre != _initialGenre ||
+        _status != (book?.status ?? ReadingStatus.wantToRead) ||
+        _rating != (book?.rating ?? 0) ||
+        _coverUrl != book?.coverUrl;
+  }
+
+  /// Chamado no botão de voltar / Cancel: pede confirmação se houver
+  /// alterações, para o utilizador não as perder sem querer.
+  Future<void> _handleExit() async {
+    if (_isSaving) return;
+
+    if (!_hasUnsavedChanges()) {
+      Navigator.pop(context);
+      return;
+    }
+
+    final discard = await showConfirmDialog(
+      context,
+      title: 'Discard changes?',
+      message: 'Your changes have not been saved.',
+      confirmLabel: 'Discard',
+      isDestructive: true,
+    );
+    if (discard && mounted) Navigator.pop(context);
+  }
+
+  // ------------------------------------------------------------ UI
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      // Bloqueia o "voltar" automático; quem decide é o _handleExit
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleExit();
+      },
+      child: Scaffold(
+        appBar: AppBar(title: Text(_isEditing ? 'Edit book' : 'Add book')),
+        body: SafeArea(
+          child: Center(
+            // Em tablets o formulário não estica de ponta a ponta
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 600),
+              child: Form(
+                key: _formKey,
+                child: ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    _buildOpenLibraryCard(),
+                    const SizedBox(height: 16),
+                    _buildTextFields(),
+                    const SizedBox(height: 16),
+                    _buildDropdowns(),
+                    const SizedBox(height: 16),
+                    _buildRating(),
+                    const SizedBox(height: 8),
+                    TextFormField(
+                      controller: _notesController,
+                      enabled: !_isSaving,
+                      decoration: const InputDecoration(
+                        labelText: 'Personal notes (optional)',
+                        alignLabelWithHint: true,
+                      ),
+                      minLines: 3,
+                      maxLines: 6,
+                      maxLength: 1000,
+                      textCapitalization: TextCapitalization.sentences,
+                    ),
+                    const SizedBox(height: 16),
+                    _buildActions(),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Capa atual + botão para pesquisar na Open Library.
+  Widget _buildOpenLibraryCard() {
+    final theme = Theme.of(context);
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          children: [
+            BookCover(url: _coverUrl),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Fill in from Open Library',
+                    style: theme.textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Find the title, author, pages and cover automatically.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: _isSaving ? null : _searchOpenLibrary,
+                        icon: const Icon(Icons.travel_explore),
+                        label: const Text('Search'),
+                      ),
+                      if (_coverUrl != null)
+                        TextButton(
+                          onPressed: _isSaving
+                              ? null
+                              : () => setState(() => _coverUrl = null),
+                          child: const Text('Remove cover'),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTextFields() {
+    return Column(
+      children: [
+        TextFormField(
+          controller: _titleController,
+          enabled: !_isSaving,
+          decoration: const InputDecoration(labelText: 'Title *'),
+          textCapitalization: TextCapitalization.words,
+          textInputAction: TextInputAction.next,
+          maxLength: 200,
+          validator: (value) => _validateRequired(value, 'Title'),
+        ),
+        const SizedBox(height: 8),
+        TextFormField(
+          controller: _authorController,
+          enabled: !_isSaving,
+          decoration: const InputDecoration(labelText: 'Author *'),
+          textCapitalization: TextCapitalization.words,
+          textInputAction: TextInputAction.next,
+          maxLength: 120,
+          validator: (value) => _validateRequired(value, 'Author'),
+        ),
+        const SizedBox(height: 8),
+        TextFormField(
+          controller: _pagesController,
+          enabled: !_isSaving,
+          decoration: const InputDecoration(labelText: 'Pages *'),
+          keyboardType: TextInputType.number,
+          textInputAction: TextInputAction.done,
+          validator: _validatePages,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDropdowns() {
+    return Column(
+      children: [
+        DropdownButtonFormField<String>(
+          initialValue: _genre,
+          decoration: const InputDecoration(labelText: 'Genre'),
+          items: [
+            for (final genre in kGenres)
+              DropdownMenuItem(value: genre, child: Text(genre)),
+          ],
+          onChanged: _isSaving
+              ? null
+              : (value) => setState(() => _genre = value ?? 'Other'),
+        ),
+        const SizedBox(height: 16),
+        DropdownButtonFormField<ReadingStatus>(
+          initialValue: _status,
+          decoration: const InputDecoration(labelText: 'Reading status'),
+          items: [
+            for (final status in ReadingStatus.values)
+              DropdownMenuItem(
+                value: status,
+                child: Row(
+                  children: [
+                    Icon(status.icon, size: 18, color: status.color),
+                    const SizedBox(width: 8),
+                    Text(status.label),
+                  ],
+                ),
+              ),
+          ],
+          onChanged: _isSaving
+              ? null
+              : (value) =>
+                    setState(() => _status = value ?? ReadingStatus.wantToRead),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRating() {
+    final theme = Theme.of(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Your rating', style: theme.textTheme.labelLarge),
+        Row(
+          children: [
+            RatingSelector(
+              rating: _rating,
+              onChanged: (value) {
+                if (!_isSaving) setState(() => _rating = value);
+              },
+            ),
+            const SizedBox(width: 8),
+            Text(
+              _rating == 0 ? 'No rating' : '$_rating / 5',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildActions() {
+    return Row(
+      children: [
+        Expanded(
+          child: OutlinedButton(
+            onPressed: _isSaving ? null : _handleExit,
+            child: const Text('Cancel'),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: FilledButton.icon(
+            onPressed: _isSaving ? null : _save,
+            icon: _isSaving
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.save),
+            label: Text(_isEditing ? 'Save changes' : 'Add book'),
+          ),
+        ),
+      ],
+    );
+  }
+}
