@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../models/book.dart';
+import '../../models/book.dart';
 import 'book_widgets.dart';
 
 class BookCard extends StatelessWidget {

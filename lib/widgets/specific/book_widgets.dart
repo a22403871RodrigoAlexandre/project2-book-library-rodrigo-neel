@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../models/book.dart';
+import '../../models/book.dart';
 
 /// Cor e ícone de cada estado, usados em toda a app para ficar consistente.
 extension ReadingStatusStyle on ReadingStatus {

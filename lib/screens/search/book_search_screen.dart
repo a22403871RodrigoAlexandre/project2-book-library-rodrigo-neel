@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 
-import '../models/open_library_book.dart';
-import '../services/open_library_service.dart';
-import '../widgets/book_widgets.dart';
+import '../../models/open_library_book.dart';
+import '../../services/open_library_service.dart';
+import '../../widgets/specific/book_widgets.dart';
 
 /// Pesquisa na Open Library. Ao escolher um resultado, o ecrã fecha
 /// e devolve o OpenLibraryBook ao formulário.

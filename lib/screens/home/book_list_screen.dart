@@ -1,14 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../models/book.dart';
-import '../providers/books_provider.dart';
-import '../services/firestore_service.dart';
-import '../widgets/book_card.dart';
-import '../widgets/book_widgets.dart';
-import 'add_edit_book_screen.dart';
-import 'book_detail_screen.dart';
-import 'stats_screen.dart';
+import '../../models/book.dart';
+import '../../providers/books_provider.dart';
+import '../../services/firestore_service.dart';
+import '../../widgets/specific/book_card.dart';
+import '../../widgets/specific/book_widgets.dart';
+import '../detail/add_edit_book_screen.dart';
+import '../detail/book_detail_screen.dart';
+import '../stats/stats_screen.dart';
 
 class BookListScreen extends StatefulWidget {
   const BookListScreen({super.key});

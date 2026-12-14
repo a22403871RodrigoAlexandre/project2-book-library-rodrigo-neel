@@ -1,13 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../models/book.dart';
-import '../models/open_library_book.dart';
-import '../providers/books_provider.dart';
-import '../services/firestore_service.dart';
-import '../widgets/book_widgets.dart';
-import '../widgets/dialogs.dart';
-import 'book_search_screen.dart';
+import '../../models/book.dart';
+import '../../models/open_library_book.dart';
+import '../../providers/books_provider.dart';
+import '../../services/firestore_service.dart';
+import '../../widgets/specific/book_widgets.dart';
+import '../../widgets/common/dialogs.dart';
+import '../search/book_search_screen.dart';
 
 /// Formulário único para adicionar e editar livros.
 /// Sem `book` é um livro novo; com `book` os campos vêm preenchidos.

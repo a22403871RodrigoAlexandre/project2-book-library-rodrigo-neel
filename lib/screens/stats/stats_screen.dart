@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../models/book.dart';
-import '../models/reading_stats.dart';
-import '../providers/books_provider.dart';
-import '../services/firestore_service.dart';
-import '../widgets/book_widgets.dart';
-import 'book_detail_screen.dart';
+import '../../models/book.dart';
+import '../../models/reading_stats.dart';
+import '../../providers/books_provider.dart';
+import '../../services/firestore_service.dart';
+import '../../widgets/specific/book_widgets.dart';
+import '../detail/book_detail_screen.dart';
 
 /// Estatísticas de leitura, calculadas em tempo real a partir do Firestore.
 class StatsScreen extends StatefulWidget {

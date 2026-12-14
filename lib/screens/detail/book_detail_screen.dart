@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../models/book.dart';
-import '../providers/books_provider.dart';
-import '../services/firestore_service.dart';
-import '../widgets/book_widgets.dart';
-import '../widgets/dialogs.dart';
+import '../../models/book.dart';
+import '../../providers/books_provider.dart';
+import '../../services/firestore_service.dart';
+import '../../widgets/specific/book_widgets.dart';
+import '../../widgets/common/dialogs.dart';
 import 'add_edit_book_screen.dart';
 
 /// Toda a informação de um livro, com ações de editar e apagar.

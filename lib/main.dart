@@ -4,7 +4,7 @@ import 'package:provider/provider.dart';
 
 import 'firebase_options.dart';
 import 'providers/books_provider.dart';
-import 'screens/book_list_screen.dart';
+import 'screens/home/book_list_screen.dart';
 import 'services/firestore_service.dart';
 
 Future<void> main() async {
