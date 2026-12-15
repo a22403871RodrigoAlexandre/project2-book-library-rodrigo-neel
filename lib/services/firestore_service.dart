@@ -17,24 +17,80 @@ class BookServiceException implements Exception {
   String toString() => message;
 }
 
-/// Todas as operações CRUD sobre a coleção 'books'.
+/// Todas as operações sobre o Firestore.
+///
+/// Estrutura dos dados (cada utilizador só acede aos seus):
+///   users/{userId}                       perfil
+///   users/{userId}/books/{bookId}        livros
+///   users/{userId}/settings/preferences  preferências
 class FirestoreService {
-  static const String _collectionName = 'books';
+  FirestoreService({FirebaseFirestore? db})
+      : _db = db ?? FirebaseFirestore.instance;
+
+  final FirebaseFirestore _db;
 
   // Sem internet, o Firestore guarda a escrita localmente e o `await`
   // fica à espera para sempre. O timeout evita a app ficar presa.
   static const Duration _writeTimeout = Duration(seconds: 10);
 
-  final CollectionReference<Map<String, dynamic>> _books = FirebaseFirestore
-      .instance
-      .collection(_collectionName);
+  DocumentReference<Map<String, dynamic>> _userDoc(String userId) =>
+      _db.collection('users').doc(userId);
+
+  CollectionReference<Map<String, dynamic>> _booksOf(String userId) =>
+      _userDoc(userId).collection('books');
+
+  // ------------------------------------------------------------- PERFIL
+
+  /// Cria ou atualiza o perfil do utilizador depois de entrar.
+  ///
+  /// Na primeira vez cria o perfil E as preferências num só batch:
+  /// ou ficam as duas gravadas, ou nenhuma (nunca fica um perfil sem
+  /// preferências). Nas vezes seguintes só atualiza o perfil.
+  Future<void> saveUserProfile({
+    required String userId,
+    required String? displayName,
+    required String? email,
+    required String? photoUrl,
+    required String provider,
+  }) async {
+    final userRef = _userDoc(userId);
+    final settingsRef = userRef.collection('settings').doc('preferences');
+
+    await _runWrite(() async {
+      final existing = await userRef.get();
+      final batch = _db.batch();
+
+      final profile = {
+        'displayName': displayName,
+        'email': email,
+        'photoUrl': photoUrl,
+        'provider': provider,
+        'lastLoginAt': FieldValue.serverTimestamp(),
+      };
+
+      if (existing.exists) {
+        batch.set(userRef, profile, SetOptions(merge: true));
+      } else {
+        batch.set(userRef, {
+          ...profile,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+        batch.set(settingsRef, {
+          'themeMode': 'system',
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+    });
+  }
 
   // ---------------------------------------------------------------- READ
 
-  /// Lista de livros em tempo real, do mais recente para o mais antigo.
+  /// Livros do utilizador em tempo real, do mais recente para o mais antigo.
   /// Se `status` vier preenchido, só devolve livros nesse estado.
-  Stream<List<Book>> watchBooks({ReadingStatus? status}) {
-    Query<Map<String, dynamic>> query = _books;
+  Stream<List<Book>> watchBooks(String userId, {ReadingStatus? status}) {
+    Query<Map<String, dynamic>> query = _booksOf(userId);
 
     if (status != null) {
       query = query.where('status', isEqualTo: status.value);
@@ -48,16 +104,16 @@ class FirestoreService {
 
   /// Um único livro em tempo real (ecrã de detalhe).
   /// Emite `null` se o documento for apagado.
-  Stream<Book?> watchBook(String id) {
-    return _books
-        .doc(id)
+  Stream<Book?> watchBook(String userId, String bookId) {
+    return _booksOf(userId)
+        .doc(bookId)
         .snapshots()
         .map((doc) => doc.exists ? Book.fromFirestore(doc) : null);
   }
 
   /// Os últimos livros alterados (usado no ecrã de estatísticas).
-  Stream<List<Book>> watchRecentBooks({int limit = 5}) {
-    return _books
+  Stream<List<Book>> watchRecentBooks(String userId, {int limit = 5}) {
+    return _booksOf(userId)
         .orderBy('updatedAt', descending: true)
         .limit(limit)
         .snapshots()
@@ -67,29 +123,31 @@ class FirestoreService {
   // -------------------------------------------------------------- CREATE
 
   /// Grava um livro novo e devolve o id gerado.
-  Future<String> addBook(Book book) async {
+  Future<String> addBook(String userId, Book book) async {
     // doc() sem argumentos gera o id já no telemóvel,
     // por isso temos o id mesmo que a gravação fique pendente (offline).
-    final docRef = _books.doc();
+    final docRef = _booksOf(userId).doc();
     await _runWrite(() => docRef.set(book.toFirestore()));
     return docRef.id;
   }
 
   // -------------------------------------------------------------- UPDATE
 
-  Future<void> updateBook(Book book) async {
+  Future<void> updateBook(String userId, Book book) async {
     if (book.id == null) {
       throw const BookServiceException(
         'This book was never saved, so it cannot be updated.',
       );
     }
-    await _runWrite(() => _books.doc(book.id).update(book.toFirestore()));
+    await _runWrite(
+          () => _booksOf(userId).doc(book.id).update(book.toFirestore()),
+    );
   }
 
   // -------------------------------------------------------------- DELETE
 
-  Future<void> deleteBook(String id) async {
-    await _runWrite(() => _books.doc(id).delete());
+  Future<void> deleteBook(String userId, String bookId) async {
+    await _runWrite(() => _booksOf(userId).doc(bookId).delete());
   }
 
   // ------------------------------------------------------------- HELPERS
@@ -101,7 +159,7 @@ class FirestoreService {
     } on TimeoutException {
       throw const BookServiceException(
         'You appear to be offline. The change was saved on this device '
-        'and will sync when the connection returns.',
+            'and will sync when the connection returns.',
         isOffline: true,
       );
     } on FirebaseException catch (e) {

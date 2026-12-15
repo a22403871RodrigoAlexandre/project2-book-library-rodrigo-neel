@@ -1,0 +1,38 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Só o próprio utilizador, com sessão iniciada, acede aos seus dados
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    // Validação dos dados de um livro antes de gravar
+    function isValidBook(book) {
+      return book.title is string && book.title.size() > 0 && book.title.size() <= 200
+          && book.author is string && book.author.size() > 0
+          && book.pages is int && book.pages > 0 && book.pages <= 50000
+          && book.status in ['want_to_read', 'reading', 'completed']
+          && book.rating is int && book.rating >= 0 && book.rating <= 5;
+    }
+
+    // Perfil do utilizador: users/{userId}
+    match /users/{userId} {
+      allow read, write: if isOwner(userId);
+
+      // Livros: users/{userId}/books/{bookId}
+      match /books/{bookId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidBook(request.resource.data);
+      }
+
+      // Preferências: users/{userId}/settings/{settingId}
+      match /settings/{settingId} {
+        allow read, write: if isOwner(userId);
+      }
+    }
+
+    // Tudo o resto fica bloqueado (incluindo a coleção antiga 'books')
+  }
+}

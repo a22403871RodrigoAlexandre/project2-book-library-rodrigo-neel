@@ -5,11 +5,12 @@ import 'package:firebase_auth/firebase_auth.dart' hide AuthProvider;
 import 'package:flutter/foundation.dart';
 
 import '../services/auth_service.dart';
+import '../services/firestore_service.dart';
 
 /// Estado de autenticação da app: quem está ligado e se há um pedido a decorrer.
 /// Os erros (AuthException) sobem até ao ecrã, que os mostra.
 class AuthProvider extends ChangeNotifier {
-  AuthProvider(this._service) {
+  AuthProvider(this._service, this._firestore) {
     _user = _service.currentUser;
     _subscription = _service.userChanges.listen((user) {
       _user = user;
@@ -18,6 +19,7 @@ class AuthProvider extends ChangeNotifier {
   }
 
   final AuthService _service;
+  final FirestoreService _firestore;
   late final StreamSubscription<User?> _subscription;
 
   User? _user;
@@ -28,25 +30,55 @@ class AuthProvider extends ChangeNotifier {
   bool get isLoading => _isLoading;
   Stream<User?> get authStateChanges => _service.authStateChanges;
 
-  Future<void> signIn(String email, String password) =>
-      _run(() => _service.signInWithEmail(email, password));
+  Future<void> signIn(String email, String password) => _run(() async {
+    await _service.signInWithEmail(email, password);
+    await _syncProfile();
+  });
 
   Future<void> register(String name, String email, String password) =>
-      _run(() => _service.signUpWithEmail(
-        name: name,
-        email: email,
-        password: password,
-      ));
+      _run(() async {
+        await _service.signUpWithEmail(
+          name: name,
+          email: email,
+          password: password,
+        );
+        await _syncProfile();
+      });
 
-  Future<void> signInWithGoogle() => _run(_service.signInWithGoogle);
+  Future<void> signInWithGoogle() => _run(() async {
+    final credential = await _service.signInWithGoogle();
+    if (credential != null) await _syncProfile(); // null = cancelou
+  });
 
   Future<void> sendPasswordReset(String email) =>
       _run(() => _service.sendPasswordReset(email));
 
   Future<void> signOut() => _service.signOut();
 
+  /// Guarda o perfil em users/{uid}. Se falhar (ex.: sem rede),
+  /// o login continua válido: o perfil é atualizado na próxima vez.
+  Future<void> _syncProfile() async {
+    final user = _service.currentUser;
+    if (user == null) return;
+
+    try {
+      await _firestore.saveUserProfile(
+        userId: user.uid,
+        displayName: user.displayName,
+        email: user.email,
+        photoUrl: user.photoURL,
+        // 'password' (email) ou 'google.com'
+        provider: user.providerData.isNotEmpty
+            ? user.providerData.first.providerId
+            : 'password',
+      );
+    } catch (e) {
+      debugPrint('Could not save user profile: $e');
+    }
+  }
+
   /// Liga o indicador de carregamento durante a operação, mesmo se falhar.
-  Future<void> _run(Future<Object?> Function() action) async {
+  Future<void> _run(Future<void> Function() action) async {
     _isLoading = true;
     notifyListeners();
     try {

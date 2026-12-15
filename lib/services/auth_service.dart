@@ -41,6 +41,7 @@ class AuthService {
       );
       final user = credential.user!;
       await user.updateDisplayName(name.trim());
+      await user.reload(); // para o nome já vir certo no perfil do Firestore
 
       // Se o email de verificação falhar, a conta fica criada na mesma
       try {

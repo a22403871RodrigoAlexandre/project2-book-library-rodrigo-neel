@@ -15,22 +15,23 @@ enum BookSort {
   final String label;
 }
 
-/// Estado partilhado entre ecrãs: filtro de estado, pesquisa, ordenação
-/// e operações CRUD.
+/// Estado partilhado entre ecrãs: utilizador atual, filtro de estado,
+/// pesquisa, ordenação e operações CRUD.
 class BooksProvider extends ChangeNotifier {
-  BooksProvider(this._service) {
-    _booksStream = _service.watchBooks();
-  }
+  BooksProvider(this._service);
 
   final FirestoreService _service;
+
+  String? _userId; // null = ninguém com sessão iniciada
+  bool _disposed = false;
 
   ReadingStatus? _statusFilter; // null = mostrar todos
   String _searchQuery = '';
   BookSort _sort = BookSort.recent;
 
-  // O stream é guardado e só recriado quando o filtro muda.
+  // O stream é guardado e só recriado quando o filtro ou o utilizador muda.
   // Se fosse criado a cada build, o StreamBuilder voltava a "carregar" sempre.
-  late Stream<List<Book>> _booksStream;
+  Stream<List<Book>> _booksStream = Stream.value(const <Book>[]);
 
   ReadingStatus? get statusFilter => _statusFilter;
   String get searchQuery => _searchQuery;
@@ -38,11 +39,48 @@ class BooksProvider extends ChangeNotifier {
   Stream<List<Book>> get booksStream => _booksStream;
   bool get hasActiveFilters => _statusFilter != null || _searchQuery.isNotEmpty;
 
+  // ------------------------------------------------------- UTILIZADOR
+
+  /// Chamado pelo ProxyProvider (main.dart) sempre que o AuthProvider muda.
+  void updateUser(String? userId) {
+    if (userId == _userId) return;
+    _userId = userId;
+
+    // Outro utilizador: não herda os filtros do anterior
+    _statusFilter = null;
+    _searchQuery = '';
+    _sort = BookSort.recent;
+    _booksStream = _streamFor(null);
+
+    // Isto corre durante um build, onde não se pode notificar:
+    // adia o aviso para logo a seguir ao build terminar.
+    Future.microtask(() {
+      if (!_disposed) notifyListeners();
+    });
+  }
+
+  Stream<List<Book>> _streamFor(ReadingStatus? status) {
+    final userId = _userId;
+    if (userId == null) return Stream.value(const <Book>[]);
+    return _service.watchBooks(userId, status: status);
+  }
+
+  /// O uid atual; usado nas escritas, que exigem sessão iniciada.
+  String get _currentUserId {
+    final userId = _userId;
+    if (userId == null) {
+      throw const BookServiceException('Please sign in again.');
+    }
+    return userId;
+  }
+
+  // ------------------------------------------------- FILTROS E PESQUISA
+
   /// Filtro por estado: feito no Firestore com `where`.
   void setStatusFilter(ReadingStatus? status) {
     if (status == _statusFilter) return;
     _statusFilter = status;
-    _booksStream = _service.watchBooks(status: status);
+    _booksStream = _streamFor(status);
     notifyListeners();
   }
 
@@ -69,12 +107,12 @@ class BooksProvider extends ChangeNotifier {
     final result = _searchQuery.isEmpty
         ? List.of(books)
         : books
-              .where(
-                (book) =>
-                    book.title.toLowerCase().contains(_searchQuery) ||
-                    book.author.toLowerCase().contains(_searchQuery),
-              )
-              .toList();
+        .where(
+          (book) =>
+      book.title.toLowerCase().contains(_searchQuery) ||
+          book.author.toLowerCase().contains(_searchQuery),
+    )
+        .toList();
 
     result.sort(_comparator(_sort));
     return result;
@@ -100,7 +138,7 @@ class BooksProvider extends ChangeNotifier {
           return result != 0 ? result : byText(a.title, b.title);
         };
       case BookSort.rating:
-        // Maior rating primeiro; livros sem rating (0) ficam no fim
+      // Maior rating primeiro; livros sem rating (0) ficam no fim
         return (a, b) {
           final result = b.rating.compareTo(a.rating);
           return result != 0 ? result : byText(a.title, b.title);
@@ -108,16 +146,36 @@ class BooksProvider extends ChangeNotifier {
     }
   }
 
-  // Operações CRUD: os erros (BookServiceException) sobem até ao ecrã,
-  // que é quem os mostra ao utilizador.
-  Stream<Book?> watchBook(String id) => _service.watchBook(id);
+  // -------------------------------------------------------------- CRUD
+  // Os ecrãs chamam estes métodos sem saber o uid: o provider trata disso.
+  // Os erros (BookServiceException) sobem até ao ecrã, que os mostra.
+
+  Stream<Book?> watchBook(String id) {
+    final userId = _userId;
+    if (userId == null) return Stream.value(null);
+    return _service.watchBook(userId, id);
+  }
 
   // Para as estatísticas: todos os livros, ignorando o filtro da lista
-  Stream<List<Book>> watchAllBooks() => _service.watchBooks();
-  Stream<List<Book>> watchRecentBooks({int limit = 5}) =>
-      _service.watchRecentBooks(limit: limit);
+  Stream<List<Book>> watchAllBooks() => _streamFor(null);
 
-  Future<String> addBook(Book book) => _service.addBook(book);
-  Future<void> updateBook(Book book) => _service.updateBook(book);
-  Future<void> deleteBook(String id) => _service.deleteBook(id);
+  Stream<List<Book>> watchRecentBooks({int limit = 5}) {
+    final userId = _userId;
+    if (userId == null) return Stream.value(const <Book>[]);
+    return _service.watchRecentBooks(userId, limit: limit);
+  }
+
+  Future<String> addBook(Book book) => _service.addBook(_currentUserId, book);
+
+  Future<void> updateBook(Book book) =>
+      _service.updateBook(_currentUserId, book);
+
+  Future<void> deleteBook(String id) =>
+      _service.deleteBook(_currentUserId, id);
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
 }

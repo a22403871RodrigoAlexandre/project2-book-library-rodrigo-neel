@@ -13,13 +13,21 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
+  // Uma única instância partilhada pelos dois providers
+  final firestoreService = FirestoreService();
+
   runApp(
     // Os providers ficam acima da app inteira para todos os ecrãs lhes acederem
     MultiProvider(
       providers: [
-        ChangeNotifierProvider(create: (_) => AuthProvider(AuthService())),
         ChangeNotifierProvider(
-          create: (_) => BooksProvider(FirestoreService()),
+          create: (_) => AuthProvider(AuthService(), firestoreService),
+        ),
+        // ProxyProvider: sempre que o AuthProvider muda (entra/sai alguém),
+        // passa o novo uid ao BooksProvider.
+        ChangeNotifierProxyProvider<AuthProvider, BooksProvider>(
+          create: (_) => BooksProvider(firestoreService),
+          update: (_, auth, books) => books!..updateUser(auth.user?.uid),
         ),
       ],
       child: const BookTrackerApp(),
