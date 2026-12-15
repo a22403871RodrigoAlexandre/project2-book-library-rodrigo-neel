@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/book.dart';
+import '../../providers/auth_provider.dart';
 import '../../providers/books_provider.dart';
 import '../../services/firestore_service.dart';
 import '../../widgets/specific/book_card.dart';
@@ -57,6 +58,12 @@ class _BookListScreenState extends State<BookListScreen> {
               MaterialPageRoute(builder: (_) => const StatsScreen()),
             ),
           ),
+          // Temporário: no Passo 4 passa para o ecrã de perfil
+          IconButton(
+            icon: const Icon(Icons.logout),
+            tooltip: 'Sign out',
+            onPressed: () => context.read<AuthProvider>().signOut(),
+          ),
         ],
       ),
       body: Column(
@@ -89,13 +96,13 @@ class _BookListScreenState extends State<BookListScreen> {
           suffixIcon: _searchController.text.isEmpty
               ? null
               : IconButton(
-                  icon: const Icon(Icons.clear),
-                  tooltip: 'Clear search',
-                  onPressed: () {
-                    setState(_searchController.clear);
-                    provider.setSearchQuery('');
-                  },
-                ),
+            icon: const Icon(Icons.clear),
+            tooltip: 'Clear search',
+            onPressed: () {
+              setState(_searchController.clear);
+              provider.setSearchQuery('');
+            },
+          ),
         ),
         onChanged: (value) {
           setState(() {}); // atualiza o botão de limpar
@@ -155,15 +162,15 @@ class _BookListScreenState extends State<BookListScreen> {
         if (books.isEmpty) {
           return provider.hasActiveFilters
               ? const MessageView(
-                  icon: Icons.search_off,
-                  title: 'No books match',
-                  message: 'Try a different filter or search term.',
-                )
+            icon: Icons.search_off,
+            title: 'No books match',
+            message: 'Try a different filter or search term.',
+          )
               : const MessageView(
-                  icon: Icons.menu_book,
-                  title: 'Your library is empty',
-                  message: 'Tap "Add book" to add your first one.',
-                );
+            icon: Icons.menu_book,
+            title: 'Your library is empty',
+            message: 'Tap "Add book" to add your first one.',
+          );
         }
 
         // 4. Lista. Em ecrãs largos (tablet/landscape) passa a grelha.

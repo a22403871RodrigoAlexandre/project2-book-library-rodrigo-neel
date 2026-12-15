@@ -58,3 +58,17 @@ Future<void> showErrorDialog(BuildContext context, String message) {
     ),
   );
 }
+
+void showSnack(BuildContext context, String message, {bool isError = false}) {
+  final colors = Theme.of(context).colorScheme;
+
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: isError ? colors.error : null,
+      ),
+    );
+}
