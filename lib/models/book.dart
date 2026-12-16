@@ -16,7 +16,7 @@ enum ReadingStatus {
   /// Se vier um valor desconhecido, assume "want to read" em vez de rebentar.
   static ReadingStatus fromValue(String? value) {
     return ReadingStatus.values.firstWhere(
-      (status) => status.value == value,
+          (status) => status.value == value,
       orElse: () => ReadingStatus.wantToRead,
     );
   }
@@ -43,6 +43,7 @@ class Book {
   final String author;
   final String genre;
   final int pages;
+  final int currentPage; // última página lida (0 = ainda não começou)
   final ReadingStatus status;
   final int rating; // 0 = sem rating, 1 a 5 estrelas
   final String notes;
@@ -56,6 +57,7 @@ class Book {
     required this.author,
     required this.genre,
     required this.pages,
+    this.currentPage = 0,
     required this.status,
     this.rating = 0,
     this.notes = '',
@@ -66,7 +68,7 @@ class Book {
 
   /// Cria um Book a partir de um documento do Firestore.
   /// Todos os campos têm valor por defeito para um documento incompleto
-  /// não fazer a app rebentar.
+  /// não fazer a app rebentar (ex.: livros antigos sem currentPage).
   factory Book.fromFirestore(DocumentSnapshot<Map<String, dynamic>> doc) {
     final data = doc.data() ?? {};
 
@@ -76,6 +78,7 @@ class Book {
       author: data['author'] as String? ?? '',
       genre: data['genre'] as String? ?? 'Other',
       pages: (data['pages'] as num?)?.toInt() ?? 0,
+      currentPage: (data['currentPage'] as num?)?.toInt() ?? 0,
       status: ReadingStatus.fromValue(data['status'] as String?),
       rating: (data['rating'] as num?)?.toInt() ?? 0,
       notes: data['notes'] as String? ?? '',
@@ -93,6 +96,8 @@ class Book {
       'author': author,
       'genre': genre,
       'pages': pages,
+      // Se as páginas forem reduzidas ao editar, a página atual acompanha
+      'currentPage': _safeCurrentPage,
       'status': status.value,
       'rating': rating,
       'notes': notes,
@@ -108,6 +113,7 @@ class Book {
     String? author,
     String? genre,
     int? pages,
+    int? currentPage,
     ReadingStatus? status,
     int? rating,
     String? notes,
@@ -120,6 +126,7 @@ class Book {
       author: author ?? this.author,
       genre: genre ?? this.genre,
       pages: pages ?? this.pages,
+      currentPage: currentPage ?? this.currentPage,
       status: status ?? this.status,
       rating: rating ?? this.rating,
       notes: notes ?? this.notes,
@@ -128,4 +135,19 @@ class Book {
       updatedAt: updatedAt ?? this.updatedAt,
     );
   }
+
+  /// A página atual sempre entre 0 e o número de páginas.
+  int get _safeCurrentPage {
+    if (currentPage < 0) return 0;
+    if (currentPage > pages) return pages;
+    return currentPage;
+  }
+
+  /// Páginas lidas. Um livro marcado como lido conta como lido até ao fim,
+  /// mesmo que nunca se tenham registado sessões.
+  int get pagesRead =>
+      status == ReadingStatus.completed ? pages : _safeCurrentPage;
+
+  /// Progresso de 0.0 a 1.0, para a barra de progresso.
+  double get progress => pages == 0 ? 0 : pagesRead / pages;
 }

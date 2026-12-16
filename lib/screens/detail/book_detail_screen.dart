@@ -1,16 +1,19 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/book.dart';
+import '../../models/reading_session.dart';
 import '../../providers/books_provider.dart';
 import '../../services/firestore_service.dart';
-import '../../widgets/specific/book_widgets.dart';
+import '../../utils/helpers.dart';
 import '../../widgets/common/dialogs.dart';
+import '../../widgets/specific/book_widgets.dart';
 import 'add_edit_book_screen.dart';
 
-/// Toda a informação de um livro, com ações de editar e apagar.
-/// Ouve o documento em tempo real: depois de editar (ou se o livro
-/// mudar noutro dispositivo) o ecrã atualiza sozinho.
+/// Toda a informação de um livro, com o progresso de leitura e as ações
+/// de editar e apagar. Ouve o documento em tempo real: depois de editar
+/// (ou se o livro mudar noutro dispositivo) o ecrã atualiza sozinho.
 class BookDetailScreen extends StatefulWidget {
   const BookDetailScreen({super.key, required this.book});
 
@@ -22,8 +25,9 @@ class BookDetailScreen extends StatefulWidget {
 }
 
 class _BookDetailScreenState extends State<BookDetailScreen> {
-  // Criado uma vez só; se fosse no build, o stream reiniciava a cada rebuild.
+  // Criados uma vez só; se fossem no build, reiniciavam a cada rebuild.
   late final Stream<Book?> _bookStream;
+  late final Stream<List<ReadingSession>> _sessionsStream;
 
   // Enquanto apaga, o stream emite null logo a seguir (o Firestore aplica
   // a alteração localmente primeiro). Isto evita mostrar "livro apagado".
@@ -32,7 +36,9 @@ class _BookDetailScreenState extends State<BookDetailScreen> {
   @override
   void initState() {
     super.initState();
-    _bookStream = context.read<BooksProvider>().watchBook(widget.book.id!);
+    final provider = context.read<BooksProvider>();
+    _bookStream = provider.watchBook(widget.book.id!);
+    _sessionsStream = provider.watchSessions(widget.book.id!);
   }
 
   // ------------------------------------------------------------ AÇÕES
@@ -44,13 +50,39 @@ class _BookDetailScreenState extends State<BookDetailScreen> {
     );
   }
 
+  Future<void> _logSession(Book book) async {
+    final input = await showDialog<({int endPage, int minutes})>(
+      context: context,
+      builder: (_) => _LogSessionDialog(book: book),
+    );
+    if (input == null || !mounted) return;
+
+    try {
+      await context.read<BooksProvider>().logReadingSession(
+        book.id!,
+        endPage: input.endPage,
+        minutes: input.minutes,
+      );
+      if (!mounted) return;
+      showSnack(
+        context,
+        input.endPage == book.pages
+            ? 'Congratulations, you finished "${book.title}"!'
+            : 'Reading session saved',
+      );
+    } on BookServiceException catch (e) {
+      if (!mounted) return;
+      showSnack(context, e.message, isError: true);
+    }
+  }
+
   Future<void> _delete(Book book) async {
     final confirmed = await showConfirmDialog(
       context,
       title: 'Delete book?',
       message:
-          '"${book.title}" will be permanently removed from your '
-          'library. This cannot be undone.',
+      '"${book.title}" and its reading sessions will be permanently '
+          'removed from your library. This cannot be undone.',
       confirmLabel: 'Delete',
       isDestructive: true,
     );
@@ -132,7 +164,11 @@ class _BookDetailScreenState extends State<BookDetailScreen> {
               onPressed: () => _delete(book),
             ),
           ],
-          body: _BookDetails(book: book),
+          body: _BookDetails(
+            book: book,
+            sessionsStream: _sessionsStream,
+            onLogSession: () => _logSession(book),
+          ),
         );
       },
     );
@@ -146,11 +182,17 @@ class _BookDetailScreenState extends State<BookDetailScreen> {
   }
 }
 
-/// Conteúdo do ecrã: cabeçalho, informação, notas e datas.
+/// Conteúdo do ecrã: cabeçalho, progresso, informação, notas, sessões e datas.
 class _BookDetails extends StatelessWidget {
-  const _BookDetails({required this.book});
+  const _BookDetails({
+    required this.book,
+    required this.sessionsStream,
+    required this.onLogSession,
+  });
 
   final Book book;
+  final Stream<List<ReadingSession>> sessionsStream;
+  final VoidCallback onLogSession;
 
   @override
   Widget build(BuildContext context) {
@@ -165,6 +207,8 @@ class _BookDetails extends StatelessWidget {
           children: [
             _buildHeader(theme),
             const SizedBox(height: 24),
+            _ReadingProgressCard(book: book, onLogSession: onLogSession),
+            const SizedBox(height: 16),
             Row(
               children: [
                 Expanded(
@@ -194,13 +238,15 @@ class _BookDetails extends StatelessWidget {
                   book.notes.isEmpty ? 'No notes yet.' : book.notes,
                   style: book.notes.isEmpty
                       ? theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                          fontStyle: FontStyle.italic,
-                        )
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontStyle: FontStyle.italic,
+                  )
                       : theme.textTheme.bodyLarge,
                 ),
               ),
             ),
+            const SizedBox(height: 24),
+            _ReadingSessionsList(stream: sessionsStream),
             const SizedBox(height: 24),
             _buildDates(theme),
           ],
@@ -233,11 +279,11 @@ class _BookDetails extends StatelessWidget {
               book.rating > 0
                   ? RatingStars(rating: book.rating, size: 22)
                   : Text(
-                      'Not rated',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
+                'Not rated',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
             ],
           ),
         ),
@@ -281,6 +327,245 @@ class _BookDetails extends StatelessWidget {
     final minute = local.minute.toString().padLeft(2, '0');
     return '${local.day} ${months[local.month - 1]} ${local.year}, '
         '$hour:$minute';
+  }
+}
+
+/// Barra de progresso com o botão para registar uma sessão de leitura.
+class _ReadingProgressCard extends StatelessWidget {
+  const _ReadingProgressCard({required this.book, required this.onLogSession});
+
+  final Book book;
+  final VoidCallback onLogSession;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final finished = book.status == ReadingStatus.completed;
+    final percent = (book.progress * 100).round();
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Text('Reading progress', style: theme.textTheme.titleMedium),
+                const Spacer(),
+                Text(
+                  '$percent%',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: theme.colorScheme.primary,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: LinearProgressIndicator(
+                value: book.progress,
+                minHeight: 10,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '${book.pagesRead} of ${book.pages} pages',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (finished)
+              const Row(
+                children: [
+                  Icon(Icons.emoji_events_outlined, color: Colors.amber),
+                  SizedBox(width: 8),
+                  Text('You finished this book'),
+                ],
+              )
+            else
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.tonalIcon(
+                  onPressed: book.pages > 0 ? onLogSession : null,
+                  icon: const Icon(Icons.timer_outlined),
+                  label: const Text('Log reading session'),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Lista das sessões de leitura do livro, em tempo real.
+class _ReadingSessionsList extends StatelessWidget {
+  const _ReadingSessionsList({required this.stream});
+
+  final Stream<List<ReadingSession>> stream;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final mutedStyle = theme.textTheme.bodyMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+      fontStyle: FontStyle.italic,
+    );
+
+    return StreamBuilder<List<ReadingSession>>(
+      stream: stream,
+      builder: (context, snapshot) {
+        final Widget content;
+
+        if (snapshot.hasError) {
+          content = Text(
+            FirestoreService.friendlyError(snapshot.error!),
+            style: TextStyle(color: theme.colorScheme.error),
+          );
+        } else if (!snapshot.hasData) {
+          content = const LinearProgressIndicator();
+        } else if (snapshot.data!.isEmpty) {
+          content = Text('No reading sessions yet.', style: mutedStyle);
+        } else {
+          content = Card(
+            child: Column(
+              children: [
+                for (final session in snapshot.data!)
+                  ListTile(
+                    leading: CircleAvatar(
+                      child: Text(
+                        '+${session.pagesRead}',
+                        style: theme.textTheme.labelSmall,
+                      ),
+                    ),
+                    title: Text(
+                      'Page ${session.startPage} → ${session.endPage}',
+                    ),
+                    subtitle: Text(
+                      '${session.durationMinutes} min · '
+                          '${formatDate(session.date)}',
+                    ),
+                  ),
+              ],
+            ),
+          );
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Reading sessions', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 8),
+            content,
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Diálogo para registar uma sessão: até que página leu e quantos minutos.
+/// Valida aqui para dar feedback logo; a transaction volta a validar com
+/// os dados do servidor antes de gravar.
+class _LogSessionDialog extends StatefulWidget {
+  const _LogSessionDialog({required this.book});
+
+  final Book book;
+
+  @override
+  State<_LogSessionDialog> createState() => _LogSessionDialogState();
+}
+
+class _LogSessionDialogState extends State<_LogSessionDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _pageController = TextEditingController();
+  final _minutesController = TextEditingController(text: '30');
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    _minutesController.dispose();
+    super.dispose();
+  }
+
+  String? _validatePage(String? value) {
+    final page = int.tryParse(value?.trim() ?? '');
+    if (page == null) return 'Enter a page number';
+    if (page <= widget.book.currentPage) {
+      return 'Must be after page ${widget.book.currentPage}';
+    }
+    if (page > widget.book.pages) {
+      return 'This book has ${widget.book.pages} pages';
+    }
+    return null;
+  }
+
+  String? _validateMinutes(String? value) {
+    final minutes = int.tryParse(value?.trim() ?? '');
+    if (minutes == null || minutes <= 0) return 'Enter the minutes you read';
+    if (minutes > 1440) return 'That is more than a day';
+    return null;
+  }
+
+  void _save() {
+    if (!_formKey.currentState!.validate()) return;
+    Navigator.pop(context, (
+    endPage: int.parse(_pageController.text.trim()),
+    minutes: int.parse(_minutesController.text.trim()),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final book = widget.book;
+
+    return AlertDialog(
+      title: const Text('Log reading session'),
+      content: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('You are on page ${book.currentPage} of ${book.pages}.'),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: _pageController,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Page you stopped at',
+              ),
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              textInputAction: TextInputAction.next,
+              validator: _validatePage,
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _minutesController,
+              decoration: const InputDecoration(
+                labelText: 'Minutes read',
+                suffixText: 'min',
+              ),
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              onFieldSubmitted: (_) => _save(),
+              validator: _validateMinutes,
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(onPressed: _save, child: const Text('Save')),
+      ],
+    );
   }
 }
 

@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
 import '../models/book.dart';
+import '../models/reading_session.dart';
 
 /// Erro com uma mensagem já pronta para mostrar ao utilizador.
 /// `isOffline` distingue "sem internet" (aviso) de um erro a sério.
@@ -20,9 +21,10 @@ class BookServiceException implements Exception {
 /// Todas as operações sobre o Firestore.
 ///
 /// Estrutura dos dados (cada utilizador só acede aos seus):
-///   users/{userId}                       perfil
-///   users/{userId}/books/{bookId}        livros
-///   users/{userId}/settings/preferences  preferências
+///   users/{userId}                              perfil
+///   users/{userId}/books/{bookId}               livros
+///   users/{userId}/readingSessions/{sessionId}  sessões de leitura
+///   users/{userId}/settings/preferences         preferências
 class FirestoreService {
   FirestoreService({FirebaseFirestore? db})
       : _db = db ?? FirebaseFirestore.instance;
@@ -39,6 +41,12 @@ class FirestoreService {
   CollectionReference<Map<String, dynamic>> _booksOf(String userId) =>
       _userDoc(userId).collection('books');
 
+  CollectionReference<Map<String, dynamic>> _sessionsOf(String userId) =>
+      _userDoc(userId).collection('readingSessions');
+
+  DocumentReference<Map<String, dynamic>> _settingsDoc(String userId) =>
+      _userDoc(userId).collection('settings').doc('preferences');
+
   // ------------------------------------------------------------- PERFIL
 
   /// Cria ou atualiza o perfil do utilizador depois de entrar.
@@ -54,7 +62,6 @@ class FirestoreService {
     required String provider,
   }) async {
     final userRef = _userDoc(userId);
-    final settingsRef = userRef.collection('settings').doc('preferences');
 
     await _runWrite(() async {
       final existing = await userRef.get();
@@ -75,7 +82,7 @@ class FirestoreService {
           ...profile,
           'createdAt': FieldValue.serverTimestamp(),
         });
-        batch.set(settingsRef, {
+        batch.set(_settingsDoc(userId), {
           'themeMode': 'system',
           'updatedAt': FieldValue.serverTimestamp(),
         });
@@ -84,8 +91,6 @@ class FirestoreService {
       await batch.commit();
     });
   }
-  DocumentReference<Map<String, dynamic>> _settingsDoc(String userId) =>
-      _userDoc(userId).collection('settings').doc('preferences');
 
   /// Atualiza só os campos indicados do perfil (ex.: o nome).
   Future<void> updateUserProfile(String userId, Map<String, dynamic> changes) {
@@ -172,8 +177,106 @@ class FirestoreService {
 
   // -------------------------------------------------------------- DELETE
 
+  /// Apaga o livro e todas as sessões de leitura dele num só batch,
+  /// para não ficarem sessões "órfãs" de um livro que já não existe.
   Future<void> deleteBook(String userId, String bookId) async {
-    await _runWrite(() => _booksOf(userId).doc(bookId).delete());
+    await _runWrite(() async {
+      final sessions = await _sessionsOf(userId)
+          .where('bookId', isEqualTo: bookId)
+          .get();
+
+      final batch = _db.batch();
+      for (final session in sessions.docs) {
+        batch.delete(session.reference);
+      }
+      batch.delete(_booksOf(userId).doc(bookId));
+      await batch.commit();
+    });
+  }
+
+  // ------------------------------------------------- SESSÕES DE LEITURA
+
+  /// Sessões de um livro, da mais recente para a mais antiga.
+  /// Ordenadas na app para não ser preciso um índice composto novo.
+  Stream<List<ReadingSession>> watchSessionsForBook(
+      String userId,
+      String bookId, {
+        int limit = 20,
+      }) {
+    return _sessionsOf(userId)
+        .where('bookId', isEqualTo: bookId)
+        .snapshots()
+        .map((snapshot) {
+      final sessions = snapshot.docs.map(ReadingSession.fromFirestore).toList()
+        ..sort((a, b) => b.date.compareTo(a.date));
+      return sessions.take(limit).toList();
+    });
+  }
+
+  /// Regista uma sessão de leitura e avança a página do livro.
+  ///
+  /// Usa uma TRANSACTION porque lê o livro e escreve com base no que leu:
+  /// se o livro mudar noutro dispositivo a meio, o Firestore repete tudo
+  /// com os dados novos. Assim a página nunca anda para trás nem passa
+  /// do fim, e a sessão e o livro ficam sempre de acordo.
+  Future<void> logReadingSession({
+    required String userId,
+    required String bookId,
+    required int endPage,
+    required int minutes,
+  }) {
+    final bookRef = _booksOf(userId).doc(bookId);
+    final sessionRef = _sessionsOf(userId).doc();
+
+    return _runTransaction((transaction) async {
+      // 1. Ler o livro dentro da transaction (dados do servidor)
+      final snapshot = await transaction.get(bookRef);
+      if (!snapshot.exists) {
+        throw const BookServiceException('This book no longer exists.');
+      }
+      final book = Book.fromFirestore(snapshot);
+
+      // 2. Validar com esses dados
+      final startPage = book.currentPage;
+      if (endPage <= startPage) {
+        throw BookServiceException(
+          'You are already on page $startPage. Enter a later page.',
+        );
+      }
+      if (endPage > book.pages) {
+        throw BookServiceException(
+          'This book only has ${book.pages} pages.',
+        );
+      }
+
+      // 3. Calcular o novo estado
+      final ReadingStatus newStatus;
+      if (endPage == book.pages) {
+        newStatus = ReadingStatus.completed; // chegou ao fim
+      } else if (book.status == ReadingStatus.wantToRead) {
+        newStatus = ReadingStatus.reading; // começou a ler
+      } else {
+        newStatus = book.status;
+      }
+
+      // 4. Gravar a sessão e o livro juntos
+      transaction.set(
+        sessionRef,
+        ReadingSession(
+          bookId: bookId,
+          bookTitle: book.title,
+          startPage: startPage,
+          endPage: endPage,
+          durationMinutes: minutes,
+          date: DateTime.now(),
+        ).toFirestore(),
+      );
+      transaction.update(bookRef, {
+        'currentPage': endPage,
+        'status': newStatus.value,
+        'updatedAt': Timestamp.now(),
+      });
+    });
   }
 
   // ------------------------------------------------------------- HELPERS
@@ -182,6 +285,8 @@ class FirestoreService {
   Future<void> _runWrite(Future<void> Function() operation) async {
     try {
       await operation().timeout(_writeTimeout);
+    } on BookServiceException {
+      rethrow; // já tem uma mensagem pronta
     } on TimeoutException {
       throw const BookServiceException(
         'You appear to be offline. The change was saved on this device '
@@ -192,6 +297,30 @@ class FirestoreService {
       throw BookServiceException(friendlyError(e));
     } catch (e) {
       debugPrint('Unexpected Firestore error: $e');
+      throw const BookServiceException(
+        'An unexpected error occurred. Please try again.',
+      );
+    }
+  }
+
+  /// Como o _runWrite, mas para transactions. Ao contrário das escritas
+  /// normais, as transactions precisam do servidor e não ficam pendentes
+  /// offline: por isso a mensagem de "sem rede" é diferente.
+  Future<void> _runTransaction(
+      Future<void> Function(Transaction transaction) handler,
+      ) async {
+    try {
+      await _db.runTransaction(handler).timeout(_writeTimeout);
+    } on BookServiceException {
+      rethrow; // erro de validação lançado dentro da transaction
+    } on TimeoutException {
+      throw const BookServiceException(
+        'No internet connection. Reading sessions can only be saved online.',
+      );
+    } on FirebaseException catch (e) {
+      throw BookServiceException(friendlyError(e));
+    } catch (e) {
+      debugPrint('Unexpected transaction error: $e');
       throw const BookServiceException(
         'An unexpected error occurred. Please try again.',
       );

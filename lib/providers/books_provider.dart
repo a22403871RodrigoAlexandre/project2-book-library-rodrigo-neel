@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/book.dart';
 import '../services/firestore_service.dart';
+import '../models/reading_session.dart';
 
 /// Opções de ordenação da lista.
 enum BookSort {
@@ -172,6 +173,27 @@ class BooksProvider extends ChangeNotifier {
 
   Future<void> deleteBook(String id) =>
       _service.deleteBook(_currentUserId, id);
+
+  // ------------------------------------------------- SESSÕES DE LEITURA
+
+  Stream<List<ReadingSession>> watchSessions(String bookId) {
+    final userId = _userId;
+    if (userId == null) return Stream.value(const <ReadingSession>[]);
+    return _service.watchSessionsForBook(userId, bookId);
+  }
+
+  Future<void> logReadingSession(
+      String bookId, {
+        required int endPage,
+        required int minutes,
+      }) {
+    return _service.logReadingSession(
+      userId: _currentUserId,
+      bookId: bookId,
+      endPage: endPage,
+      minutes: minutes,
+    );
+  }
 
   @override
   void dispose() {
