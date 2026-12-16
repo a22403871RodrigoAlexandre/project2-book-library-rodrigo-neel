@@ -2,13 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/book.dart';
-import '../../providers/auth_provider.dart';
 import '../../providers/books_provider.dart';
 import '../../services/firestore_service.dart';
 import '../../widgets/specific/book_card.dart';
 import '../../widgets/specific/book_widgets.dart';
 import '../detail/add_edit_book_screen.dart';
 import '../detail/book_detail_screen.dart';
+import '../profile/profile_screen.dart';
 import '../stats/stats_screen.dart';
 
 class BookListScreen extends StatefulWidget {
@@ -58,11 +58,13 @@ class _BookListScreenState extends State<BookListScreen> {
               MaterialPageRoute(builder: (_) => const StatsScreen()),
             ),
           ),
-          // Temporário: no Passo 4 passa para o ecrã de perfil
           IconButton(
-            icon: const Icon(Icons.logout),
-            tooltip: 'Sign out',
-            onPressed: () => context.read<AuthProvider>().signOut(),
+            icon: const Icon(Icons.account_circle_outlined),
+            tooltip: 'Profile',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const ProfileScreen()),
+            ),
           ),
         ],
       ),

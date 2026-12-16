@@ -89,6 +89,32 @@ class AuthService {
     }
     await _auth.signOut();
   }
+  /// Muda o nome mostrado na conta.
+  Future<void> updateDisplayName(String name) {
+    return _guard(() async {
+      final user = _auth.currentUser;
+      if (user == null) return;
+      await user.updateDisplayName(name.trim());
+      await user.reload();
+    });
+  }
+
+  /// Volta a enviar o email de verificação.
+  Future<void> sendEmailVerification() {
+    return _guard(() async {
+      await _auth.currentUser?.sendEmailVerification();
+    });
+  }
+
+  /// Vai buscar ao servidor os dados mais recentes da conta
+  /// (ex.: se o email já foi verificado entretanto).
+  Future<void> reloadUser() {
+    return _guard(() async {
+      await _auth.currentUser?.reload();
+    });
+  }
+
+
 
   /// Corre uma operação e converte qualquer erro numa AuthException legível.
   Future<T> _guard<T>(Future<T> Function() action) async {

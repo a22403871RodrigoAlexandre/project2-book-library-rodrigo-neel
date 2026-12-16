@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'firebase_options.dart';
 import 'providers/auth_provider.dart';
 import 'providers/books_provider.dart';
+import 'providers/settings_provider.dart';
 import 'screens/auth/auth_gate.dart';
 import 'services/auth_service.dart';
 import 'services/firestore_service.dart';
@@ -13,7 +14,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
-  // Uma única instância partilhada pelos dois providers
+  // Uma única instância partilhada pelos providers
   final firestoreService = FirestoreService();
 
   runApp(
@@ -23,11 +24,15 @@ Future<void> main() async {
         ChangeNotifierProvider(
           create: (_) => AuthProvider(AuthService(), firestoreService),
         ),
-        // ProxyProvider: sempre que o AuthProvider muda (entra/sai alguém),
-        // passa o novo uid ao BooksProvider.
+        // ProxyProviders: sempre que o AuthProvider muda (entra/sai alguém),
+        // passam o novo uid aos providers que dependem do utilizador.
         ChangeNotifierProxyProvider<AuthProvider, BooksProvider>(
           create: (_) => BooksProvider(firestoreService),
           update: (_, auth, books) => books!..updateUser(auth.user?.uid),
+        ),
+        ChangeNotifierProxyProvider<AuthProvider, SettingsProvider>(
+          create: (_) => SettingsProvider(firestoreService),
+          update: (_, auth, settings) => settings!..updateUser(auth.user?.uid),
         ),
       ],
       child: const BookTrackerApp(),
@@ -40,12 +45,15 @@ class BookTrackerApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // O tema escolhido nas definições (sistema, claro ou escuro)
+    final themeMode = context.watch<SettingsProvider>().themeMode;
+
     return MaterialApp(
       title: 'Book Tracker',
       debugShowCheckedModeBanner: false,
       theme: _buildTheme(Brightness.light),
       darkTheme: _buildTheme(Brightness.dark),
-      themeMode: ThemeMode.system, // segue o modo claro/escuro do telemóvel
+      themeMode: themeMode,
       home: const AuthGate(),
     );
   }

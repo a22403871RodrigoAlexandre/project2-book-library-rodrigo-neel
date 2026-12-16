@@ -4,11 +4,12 @@ import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart' hide AuthProvider;
 import 'package:flutter/foundation.dart';
 
+import '../models/user_model.dart';
 import '../services/auth_service.dart';
 import '../services/firestore_service.dart';
 
 /// Estado de autenticação da app: quem está ligado e se há um pedido a decorrer.
-/// Os erros (AuthException) sobem até ao ecrã, que os mostra.
+/// Os erros (AuthException / BookServiceException) sobem até ao ecrã.
 class AuthProvider extends ChangeNotifier {
   AuthProvider(this._service, this._firestore) {
     _user = _service.currentUser;
@@ -26,6 +27,7 @@ class AuthProvider extends ChangeNotifier {
   bool _isLoading = false;
 
   User? get user => _user;
+  AppUser? get appUser => _user == null ? null : AppUser.fromFirebaseUser(_user!);
   bool get isSignedIn => _user != null;
   bool get isLoading => _isLoading;
   Stream<User?> get authStateChanges => _service.authStateChanges;
@@ -54,6 +56,35 @@ class AuthProvider extends ChangeNotifier {
       _run(() => _service.sendPasswordReset(email));
 
   Future<void> signOut() => _service.signOut();
+
+  // ------------------------------------------------------------ PERFIL
+
+  /// Muda o nome na conta (Firebase Auth) e no perfil (Firestore).
+  Future<void> updateDisplayName(String name) => _run(() async {
+    await _service.updateDisplayName(name);
+    final userId = _service.currentUser?.uid;
+    if (userId != null) {
+      await _firestore.updateUserProfile(
+        userId,
+        {'displayName': name.trim()},
+      );
+    }
+    _refreshUser();
+  });
+
+  Future<void> resendVerificationEmail() =>
+      _run(_service.sendEmailVerification);
+
+  /// Atualiza os dados da conta (ex.: se o email já foi verificado).
+  Future<void> reloadUser() async {
+    await _service.reloadUser();
+    _refreshUser();
+  }
+
+  void _refreshUser() {
+    _user = _service.currentUser;
+    notifyListeners();
+  }
 
   /// Guarda o perfil em users/{uid}. Se falhar (ex.: sem rede),
   /// o login continua válido: o perfil é atualizado na próxima vez.

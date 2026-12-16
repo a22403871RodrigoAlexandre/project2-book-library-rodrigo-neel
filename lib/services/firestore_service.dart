@@ -84,6 +84,32 @@ class FirestoreService {
       await batch.commit();
     });
   }
+  DocumentReference<Map<String, dynamic>> _settingsDoc(String userId) =>
+      _userDoc(userId).collection('settings').doc('preferences');
+
+  /// Atualiza só os campos indicados do perfil (ex.: o nome).
+  Future<void> updateUserProfile(String userId, Map<String, dynamic> changes) {
+    return _runWrite(
+          () => _userDoc(userId).set(changes, SetOptions(merge: true)),
+    );
+  }
+
+  /// Preferências do utilizador em tempo real.
+  Stream<Map<String, dynamic>> watchSettings(String userId) {
+    return _settingsDoc(userId)
+        .snapshots()
+        .map((doc) => doc.data() ?? const <String, dynamic>{});
+  }
+
+  /// Grava só as preferências indicadas, mantendo as outras.
+  Future<void> updateSettings(String userId, Map<String, dynamic> changes) {
+    return _runWrite(
+          () => _settingsDoc(userId).set({
+        ...changes,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true)),
+    );
+  }
 
   // ---------------------------------------------------------------- READ
 
