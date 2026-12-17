@@ -14,7 +14,21 @@ service cloud.firestore {
           && book.author is string && book.author.size() > 0
           && book.pages is int && book.pages > 0 && book.pages <= 50000
           && book.status in ['want_to_read', 'reading', 'completed']
-          && book.rating is int && book.rating >= 0 && book.rating <= 5;
+          && book.rating is int && book.rating >= 0 && book.rating <= 5
+          // currentPage é opcional (livros antigos não o têm)
+          && (!('currentPage' in book)
+              || (book.currentPage is int
+                  && book.currentPage >= 0
+                  && book.currentPage <= book.pages));
+    }
+
+    // Validação de uma sessão de leitura
+    function isValidSession(session) {
+      return session.bookId is string
+          && session.startPage is int && session.startPage >= 0
+          && session.endPage is int && session.endPage > session.startPage
+          && session.duration is int && session.duration > 0
+          && session.duration <= 1440;
     }
 
     // Perfil do utilizador: users/{userId}
@@ -27,12 +41,19 @@ service cloud.firestore {
         allow create, update: if isOwner(userId) && isValidBook(request.resource.data);
       }
 
+      // Sessões de leitura: users/{userId}/readingSessions/{sessionId}
+      // Não se editam: uma sessão registada fica como está
+      match /readingSessions/{sessionId} {
+        allow read, delete: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidSession(request.resource.data);
+      }
+
       // Preferências: users/{userId}/settings/{settingId}
       match /settings/{settingId} {
         allow read, write: if isOwner(userId);
       }
     }
 
-    // Tudo o resto fica bloqueado (incluindo a coleção antiga 'books')
+    // Tudo o resto fica bloqueado
   }
 }
