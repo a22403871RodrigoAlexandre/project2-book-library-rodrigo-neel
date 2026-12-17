@@ -89,6 +89,9 @@ class _BookDetailScreenState extends State<BookDetailScreen> {
   /// Mostra um QR code com o link do livro na Open Library.
   /// Com a câmara normal do telemóvel abre a página do livro;
   /// com o "Scan" do Book Tracker, adiciona o livro à biblioteca.
+  /// Mostra um QR code com o link do livro na Open Library.
+  /// Com a câmara normal do telemóvel abre a página do livro;
+  /// com o "Scan" do Book Tracker, adiciona o livro à biblioteca.
   void _shareAsQr(Book book) {
     final link = 'https://openlibrary.org/isbn/${book.isbn}';
 
@@ -99,15 +102,21 @@ class _BookDetailScreenState extends State<BookDetailScreen> {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // Fundo branco: os leitores precisam de contraste,
-            // mesmo quando a app está em modo escuro
-            Container(
-              color: Colors.white,
-              padding: const EdgeInsets.all(12),
-              child: QrImageView(
-                data: link,
-                version: QrVersions.auto,
-                size: 220,
+            // Tamanho fixo: o AlertDialog mede o conteúdo antes de o
+            // desenhar, e o QrImageView sozinho não sabe dizer o tamanho
+            SizedBox(
+              width: 244,
+              height: 244,
+              child: Container(
+                // Fundo branco: os leitores precisam de contraste,
+                // mesmo quando a app está em modo escuro
+                color: Colors.white,
+                padding: const EdgeInsets.all(12),
+                child: QrImageView(
+                  data: link,
+                  version: QrVersions.auto,
+                  size: 220,
+                ),
               ),
             ),
             const SizedBox(height: 12),
