@@ -67,6 +67,15 @@ class _BookSearchScreenState extends State<BookSearchScreen> {
         _error = e.message;
         _isLoading = false;
       });
+    } catch (e) {
+      // Qualquer outro erro inesperado: mostra uma mensagem em vez de
+      // deixar o indicador de carregamento a rodar para sempre
+      debugPrint('Unexpected search error: $e');
+      if (!mounted || requestId != _requestId) return;
+      setState(() {
+        _error = 'Something went wrong. Please try again.';
+        _isLoading = false;
+      });
     }
   }
 
@@ -134,7 +143,7 @@ class _BookSearchScreenState extends State<BookSearchScreen> {
         icon: Icons.travel_explore,
         title: 'Find a book',
         message:
-            'Search Open Library to fill in the title, author, pages '
+        'Search Open Library to fill in the title, author, pages '
             'and cover automatically.',
       );
     }
