@@ -51,6 +51,8 @@ class BookTrackerApp extends StatelessWidget {
     return MaterialApp(
       title: 'Book Tracker',
       debugShowCheckedModeBanner: false,
+      // Sem o efeito de "esticar" quando se chega ao fim de uma lista
+      scrollBehavior: const MaterialScrollBehavior().copyWith(overscroll: false),
       theme: _buildTheme(Brightness.light),
       darkTheme: _buildTheme(Brightness.dark),
       themeMode: themeMode,
