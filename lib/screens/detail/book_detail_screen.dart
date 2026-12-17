@@ -3,17 +3,20 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/book.dart';
+import '../../models/open_library_book.dart';
 import '../../models/reading_session.dart';
 import '../../providers/books_provider.dart';
 import '../../services/firestore_service.dart';
+import '../../services/open_library_service.dart';
 import '../../utils/helpers.dart';
 import '../../widgets/common/dialogs.dart';
 import '../../widgets/specific/book_widgets.dart';
 import 'add_edit_book_screen.dart';
 
-/// Toda a informação de um livro, com o progresso de leitura e as ações
-/// de editar e apagar. Ouve o documento em tempo real: depois de editar
-/// (ou se o livro mudar noutro dispositivo) o ecrã atualiza sozinho.
+/// Toda a informação de um livro: progresso de leitura, dados da
+/// Open Library (descrição e sugestões) e as ações de editar e apagar.
+/// Ouve o documento em tempo real: depois de editar (ou se o livro
+/// mudar noutro dispositivo) o ecrã atualiza sozinho.
 class BookDetailScreen extends StatefulWidget {
   const BookDetailScreen({super.key, required this.book});
 
@@ -29,6 +32,11 @@ class _BookDetailScreenState extends State<BookDetailScreen> {
   late final Stream<Book?> _bookStream;
   late final Stream<List<ReadingSession>> _sessionsStream;
 
+  // Open Library: os pedidos são feitos uma vez, ao abrir o ecrã
+  final OpenLibraryService _api = OpenLibraryService();
+  late final Future<OpenLibraryWorkDetails?> _detailsFuture;
+  late final Future<List<OpenLibraryBook>> _similarFuture;
+
   // Enquanto apaga, o stream emite null logo a seguir (o Firestore aplica
   // a alteração localmente primeiro). Isto evita mostrar "livro apagado".
   bool _isDeleting = false;
@@ -39,6 +47,20 @@ class _BookDetailScreenState extends State<BookDetailScreen> {
     final provider = context.read<BooksProvider>();
     _bookStream = provider.watchBook(widget.book.id!);
     _sessionsStream = provider.watchSessions(widget.book.id!);
+
+    final workKey = widget.book.workKey;
+    _detailsFuture =
+    workKey == null ? Future.value(null) : _api.getWorkDetails(workKey);
+    _similarFuture = _api.getSimilarBooks(
+      widget.book.genre,
+      excludeTitle: widget.book.title,
+    );
+  }
+
+  @override
+  void dispose() {
+    _api.dispose(); // fecha o cliente HTTP
+    super.dispose();
   }
 
   // ------------------------------------------------------------ AÇÕES
@@ -47,6 +69,19 @@ class _BookDetailScreenState extends State<BookDetailScreen> {
     return Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => AddEditBookScreen(book: book)),
+    );
+  }
+
+  /// Abre o formulário já preenchido com o livro sugerido.
+  Future<void> _addSuggestion(OpenLibraryBook suggestion, String genre) {
+    return Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AddEditBookScreen(
+          prefill: suggestion,
+          prefillGenre: genre,
+        ),
+      ),
     );
   }
 
@@ -167,7 +202,11 @@ class _BookDetailScreenState extends State<BookDetailScreen> {
           body: _BookDetails(
             book: book,
             sessionsStream: _sessionsStream,
+            detailsFuture: _detailsFuture,
+            similarFuture: _similarFuture,
             onLogSession: () => _logSession(book),
+            onAddSuggestion: (suggestion) =>
+                _addSuggestion(suggestion, book.genre),
           ),
         );
       },
@@ -182,17 +221,24 @@ class _BookDetailScreenState extends State<BookDetailScreen> {
   }
 }
 
-/// Conteúdo do ecrã: cabeçalho, progresso, informação, notas, sessões e datas.
+/// Conteúdo do ecrã: cabeçalho, progresso, informação, notas, descrição,
+/// sessões, sugestões e datas.
 class _BookDetails extends StatelessWidget {
   const _BookDetails({
     required this.book,
     required this.sessionsStream,
+    required this.detailsFuture,
+    required this.similarFuture,
     required this.onLogSession,
+    required this.onAddSuggestion,
   });
 
   final Book book;
   final Stream<List<ReadingSession>> sessionsStream;
+  final Future<OpenLibraryWorkDetails?> detailsFuture;
+  final Future<List<OpenLibraryBook>> similarFuture;
   final VoidCallback onLogSession;
+  final ValueChanged<OpenLibraryBook> onAddSuggestion;
 
   @override
   Widget build(BuildContext context) {
@@ -246,8 +292,17 @@ class _BookDetails extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 24),
+            _AboutBookSection(
+              future: detailsFuture,
+              hasWorkKey: book.workKey != null,
+            ),
             _ReadingSessionsList(stream: sessionsStream),
             const SizedBox(height: 24),
+            _SimilarBooksSection(
+              future: similarFuture,
+              genre: book.genre,
+              onAdd: onAddSuggestion,
+            ),
             _buildDates(theme),
           ],
         ),
@@ -401,6 +456,139 @@ class _ReadingProgressCard extends StatelessWidget {
   }
 }
 
+/// Descrição e assuntos do livro, vindos da Open Library (/works/{id}).
+/// Só aparece se o livro tiver workKey e a Open Library tiver descrição.
+class _AboutBookSection extends StatelessWidget {
+  const _AboutBookSection({required this.future, required this.hasWorkKey});
+
+  final Future<OpenLibraryWorkDetails?> future;
+  final bool hasWorkKey;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!hasWorkKey) return const SizedBox.shrink();
+
+    final theme = Theme.of(context);
+    final header = Text('About this book', style: theme.textTheme.titleMedium);
+
+    return FutureBuilder<OpenLibraryWorkDetails?>(
+      future: future,
+      builder: (context, snapshot) {
+        final Widget content;
+
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          content = const LinearProgressIndicator();
+        } else if (snapshot.hasError) {
+          final error = snapshot.error;
+          content = Text(
+            error is OpenLibraryException
+                ? error.message
+                : 'Could not load the description.',
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+              fontStyle: FontStyle.italic,
+            ),
+          );
+        } else {
+          final details = snapshot.data;
+          final description = details?.description;
+          // Sem descrição na Open Library: a secção não aparece
+          if (details == null || description == null) {
+            return const SizedBox.shrink();
+          }
+
+          content = Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _ExpandableText(text: description),
+                  if (details.subjects.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final subject in details.subjects.take(5))
+                          Chip(
+                            label: Text(subject),
+                            visualDensity: VisualDensity.compact,
+                            labelStyle: theme.textTheme.labelSmall,
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        }
+
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              header,
+              const SizedBox(height: 8),
+              content,
+              const SizedBox(height: 4),
+              Text(
+                'Source: Open Library',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Texto que mostra só as primeiras linhas, com um botão para ver tudo.
+/// Estado local (setState): só este widget precisa de saber se está aberto.
+class _ExpandableText extends StatefulWidget {
+  const _ExpandableText({required this.text});
+
+  final String text;
+
+  @override
+  State<_ExpandableText> createState() => _ExpandableTextState();
+}
+
+class _ExpandableTextState extends State<_ExpandableText> {
+  static const int _collapsedLines = 6;
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Theme.of(context).textTheme.bodyMedium;
+    // Só vale a pena o botão se o texto for comprido
+    final isLong = widget.text.length > 300;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          widget.text,
+          style: style,
+          maxLines: _expanded || !isLong ? null : _collapsedLines,
+          overflow: _expanded || !isLong ? null : TextOverflow.ellipsis,
+        ),
+        if (isLong)
+          TextButton(
+            style: TextButton.styleFrom(padding: EdgeInsets.zero),
+            onPressed: () => setState(() => _expanded = !_expanded),
+            child: Text(_expanded ? 'Show less' : 'Show more'),
+          ),
+      ],
+    );
+  }
+}
+
 /// Lista das sessões de leitura do livro, em tempo real.
 class _ReadingSessionsList extends StatelessWidget {
   const _ReadingSessionsList({required this.stream});
@@ -463,6 +651,128 @@ class _ReadingSessionsList extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+/// Livros do mesmo género vindos da Open Library (/subjects/{assunto}).
+/// Tocar num deles abre o formulário já preenchido para o adicionar.
+class _SimilarBooksSection extends StatelessWidget {
+  const _SimilarBooksSection({
+    required this.future,
+    required this.genre,
+    required this.onAdd,
+  });
+
+  final Future<List<OpenLibraryBook>> future;
+  final String genre;
+  final ValueChanged<OpenLibraryBook> onAdd;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final mutedStyle = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+
+    return FutureBuilder<List<OpenLibraryBook>>(
+      future: future,
+      builder: (context, snapshot) {
+        final Widget content;
+
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          content = const SizedBox(
+            height: 80,
+            child: Center(child: CircularProgressIndicator()),
+          );
+        } else if (snapshot.hasError) {
+          final error = snapshot.error;
+          content = Text(
+            error is OpenLibraryException
+                ? error.message
+                : 'Could not load suggestions.',
+            style: mutedStyle,
+          );
+        } else {
+          final books = snapshot.data ?? [];
+          // Sem sugestões para este género: a secção não aparece
+          if (books.isEmpty) return const SizedBox.shrink();
+
+          content = SizedBox(
+            height: 230,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: books.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 12),
+              itemBuilder: (context, index) => _SuggestionCard(
+                book: books[index],
+                onTap: () => onAdd(books[index]),
+              ),
+            ),
+          );
+        }
+
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('You might also like', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 2),
+              Text(
+                'More $genre books from Open Library. '
+                    'Tap one to add it to your library.',
+                style: mutedStyle,
+              ),
+              const SizedBox(height: 12),
+              content,
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Um livro sugerido: capa, título e autor.
+class _SuggestionCard extends StatelessWidget {
+  const _SuggestionCard({required this.book, required this.onTap});
+
+  final OpenLibraryBook book;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return SizedBox(
+      width: 110,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            BookCover(url: book.coverUrl(size: 'M'), width: 110, height: 160),
+            const SizedBox(height: 6),
+            Text(
+              book.title,
+              style: theme.textTheme.labelLarge,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            if (book.authorText.isNotEmpty)
+              Text(
+                book.authorText,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+          ],
+        ),
+      ),
     );
   }
 }
