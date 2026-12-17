@@ -1,4 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Câmara para ler códigos de barras (ISBN) e QR codes -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- Necessário em release para o Firestore e a Open Library -->
     <uses-permission android:name="android.permission.INTERNET" />
     <application

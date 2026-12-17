@@ -43,8 +43,20 @@ class OpenLibraryBook {
       coverId: (json['cover_i'] as num?)?.toInt(),
       firstPublishYear: (json['first_publish_year'] as num?)?.toInt(),
       workKey: json['key'] is String ? json['key'] as String : null,
+      isbn: _pickIsbn(json['isbn']),
     );
   }
+
+  /// A pesquisa devolve todos os ISBN de todas as edições:
+  /// escolhemos o primeiro ISBN-13 (ou, se não houver, o primeiro de todos).
+  static String? _pickIsbn(Object? list) {
+    if (list is! List) return null;
+    final isbns = list.whereType<String>().toList();
+    if (isbns.isEmpty) return null;
+    return isbns.firstWhere((isbn) => isbn.length == 13, orElse: () => isbns.first);
+  }
+
+  /// Lê um item da lista `works` de um assunto
 
   /// Lê um item da lista `works` de um assunto (/subjects/{nome}.json).
   /// O formato é diferente do da pesquisa: os autores são objetos.

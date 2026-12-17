@@ -41,7 +41,8 @@ class OpenLibraryService {
 
   // Só pedimos os campos que usamos: a resposta fica muito mais pequena.
   static const String _searchFields =
-      'key,title,author_name,number_of_pages_median,cover_i,first_publish_year';
+      'key,title,author_name,number_of_pages_median,cover_i,'
+      'first_publish_year,isbn';
 
   /// Género da app → assunto da Open Library (usado nas sugestões).
   static const Map<String, String> _genreSubjects = {

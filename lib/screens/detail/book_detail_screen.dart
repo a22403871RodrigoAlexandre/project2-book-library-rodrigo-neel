@@ -12,6 +12,7 @@ import '../../utils/helpers.dart';
 import '../../widgets/common/dialogs.dart';
 import '../../widgets/specific/book_widgets.dart';
 import 'add_edit_book_screen.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 /// Toda a informação de um livro: progresso de leitura, dados da
 /// Open Library (descrição e sugestões) e as ações de editar e apagar.
@@ -81,6 +82,48 @@ class _BookDetailScreenState extends State<BookDetailScreen> {
           prefill: suggestion,
           prefillGenre: genre,
         ),
+      ),
+    );
+  }
+
+  /// Mostra um QR code com o link do livro na Open Library.
+  /// Com a câmara normal do telemóvel abre a página do livro;
+  /// com o "Scan" do Book Tracker, adiciona o livro à biblioteca.
+  void _shareAsQr(Book book) {
+    final link = 'https://openlibrary.org/isbn/${book.isbn}';
+
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(book.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Fundo branco: os leitores precisam de contraste,
+            // mesmo quando a app está em modo escuro
+            Container(
+              color: Colors.white,
+              padding: const EdgeInsets.all(12),
+              child: QrImageView(
+                data: link,
+                version: QrVersions.auto,
+                size: 220,
+              ),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Ask a friend to scan this code with Book Tracker '
+                  'to add this book to their library.',
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Close'),
+          ),
+        ],
       ),
     );
   }
@@ -188,6 +231,13 @@ class _BookDetailScreenState extends State<BookDetailScreen> {
 
         return _buildScaffold(
           actions: [
+            // Só dá para partilhar livros com ISBN
+            if (book.isbn != null)
+              IconButton(
+                icon: const Icon(Icons.qr_code),
+                tooltip: 'Share as QR code',
+                onPressed: () => _shareAsQr(book),
+              ),
             IconButton(
               icon: const Icon(Icons.edit),
               tooltip: 'Edit',

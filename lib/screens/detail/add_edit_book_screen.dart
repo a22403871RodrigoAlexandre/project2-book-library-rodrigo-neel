@@ -8,6 +8,8 @@ import '../../services/firestore_service.dart';
 import '../../widgets/common/dialogs.dart';
 import '../../widgets/specific/book_widgets.dart';
 import '../search/book_search_screen.dart';
+import '../../services/open_library_service.dart';
+import '../scanner/barcode_scanner_screen.dart';
 
 /// Formulário único para adicionar e editar livros.
 /// - Sem `book` é um livro novo; com `book` os campos vêm preenchidos.
@@ -47,6 +49,8 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
   String? _isbn; // vem do código de barras ou da Open Library
   String? _workKey; // permite ir buscar a descrição à Open Library
   bool _isSaving = false;
+  bool _isLookingUp = false; // a procurar um ISBN na Open Library
+  final OpenLibraryService _api = OpenLibraryService();
 
   bool get _isEditing => widget.book != null;
 
@@ -84,6 +88,7 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
     _authorController.dispose();
     _pagesController.dispose();
     _notesController.dispose();
+    _api.dispose(); // fecha o cliente HTTP
     super.dispose();
   }
 
@@ -181,6 +186,35 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
         content: Text('Details filled in. Check them and pick a genre.'),
       ),
     );
+  }
+  /// Lê o código de barras com a câmara e preenche o formulário
+  /// com o livro desse ISBN (endpoint /isbn da Open Library).
+  Future<void> _scanBarcode() async {
+    final isbn = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => const BarcodeScannerScreen()),
+    );
+    if (isbn == null || !mounted) return;
+
+    setState(() => _isLookingUp = true);
+    try {
+      final result = await _api.findByIsbn(isbn);
+      if (!mounted) return;
+
+      if (result == null) {
+        // Não está na Open Library: guarda o ISBN e o resto é à mão
+        setState(() => _isbn = isbn);
+        showSnack(context, 'No book found for ISBN $isbn. Fill in the details.');
+      } else {
+        setState(() => _applyOpenLibraryBook(result));
+        showSnack(context, 'Found "${result.title}". Check the details.');
+      }
+    } on OpenLibraryException catch (e) {
+      if (!mounted) return;
+      showSnack(context, e.message, isError: true);
+    } finally {
+      if (mounted) setState(() => _isLookingUp = false);
+    }
   }
 
   Future<void> _save() async {
@@ -370,6 +404,18 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
                               : () => setState(() => _coverUrl = null),
                           child: const Text('Remove cover'),
                         ),
+                      OutlinedButton.icon(
+                        onPressed:
+                        _isSaving || _isLookingUp ? null : _scanBarcode,
+                        icon: _isLookingUp
+                            ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                            : const Icon(Icons.qr_code_scanner),
+                        label: const Text('Scan'),
+                      ),
                     ],
                   ),
                 ],
