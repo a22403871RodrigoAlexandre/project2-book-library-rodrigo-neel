@@ -1,15 +1,20 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/book.dart';
 import '../../models/open_library_book.dart';
 import '../../providers/books_provider.dart';
 import '../../services/firestore_service.dart';
+import '../../services/open_library_service.dart';
+import '../../services/storage_service.dart';
 import '../../widgets/common/dialogs.dart';
 import '../../widgets/specific/book_widgets.dart';
-import '../search/book_search_screen.dart';
-import '../../services/open_library_service.dart';
 import '../scanner/barcode_scanner_screen.dart';
+import '../search/book_search_screen.dart';
 
 /// Formulário único para adicionar e editar livros.
 /// - Sem `book` é um livro novo; com `book` os campos vêm preenchidos.
@@ -45,11 +50,14 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
   late final String _initialGenre; // para saber se o género foi alterado
   late ReadingStatus _status;
   late int _rating;
-  String? _coverUrl; // vem da Open Library
+  String? _coverUrl; // capa já com URL (Open Library ou Storage)
+  File? _pickedCover; // foto tirada/escolhida, ainda por enviar
   String? _isbn; // vem do código de barras ou da Open Library
   String? _workKey; // permite ir buscar a descrição à Open Library
   bool _isSaving = false;
   bool _isLookingUp = false; // a procurar um ISBN na Open Library
+  double? _uploadProgress; // 0.0 a 1.0 enquanto envia a foto
+
   final OpenLibraryService _api = OpenLibraryService();
 
   bool get _isEditing => widget.book != null;
@@ -115,28 +123,24 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
   // ------------------------------------------------------------ GRAVAR
 
   /// Monta o Book a partir dos campos (já validados).
-  Book _buildBookFromForm() {
+  Book _buildBookFromForm({required String id, required String? coverUrl}) {
     final now = DateTime.now();
-    final title = _titleController.text.trim();
-    final author = _authorController.text.trim();
-    final pages = int.parse(_pagesController.text.trim());
-    final notes = _notesController.text.trim();
 
-    // Ao editar, mantém o id, a data de criação e o progresso de leitura.
+    // Ao editar, mantém a data de criação e o progresso de leitura.
     // (Não usamos copyWith porque ele não consegue pôr a capa a null
     // quando o utilizador a remove.)
     final existing = widget.book;
     return Book(
-      id: existing?.id,
-      title: title,
-      author: author,
+      id: id,
+      title: _titleController.text.trim(),
+      author: _authorController.text.trim(),
       genre: _genre,
-      pages: pages,
+      pages: int.parse(_pagesController.text.trim()),
       currentPage: existing?.currentPage ?? 0,
       status: _status,
       rating: _rating,
-      notes: notes,
-      coverUrl: _coverUrl,
+      notes: _notesController.text.trim(),
+      coverUrl: coverUrl,
       isbn: _isbn,
       workKey: _workKey,
       createdAt: existing?.createdAt ?? now,
@@ -158,7 +162,11 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
     if (result.pages != null && result.pages! > 0) {
       _pagesController.text = result.pages.toString();
     }
-    _coverUrl = result.coverUrl(size: 'L') ?? _coverUrl;
+    final olCover = result.coverUrl(size: 'L');
+    if (olCover != null) {
+      _coverUrl = olCover;
+      _pickedCover = null; // a capa da Open Library substitui a foto
+    }
     _workKey = result.workKey ?? _workKey;
     _isbn = result.isbn ?? _isbn;
   }
@@ -187,6 +195,7 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
       ),
     );
   }
+
   /// Lê o código de barras com a câmara e preenche o formulário
   /// com o livro desse ISBN (endpoint /isbn da Open Library).
   Future<void> _scanBarcode() async {
@@ -217,6 +226,68 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
     }
   }
 
+  // ------------------------------------------------------------ FOTO
+
+  /// Pergunta se quer tirar uma foto ou escolher da galeria.
+  Future<void> _chooseCoverPhoto() async {
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Take a photo'),
+              onTap: () => Navigator.pop(sheetContext, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choose from gallery'),
+              onTap: () => Navigator.pop(sheetContext, ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+
+    try {
+      // Compressão antes de enviar: reduz o tamanho e a qualidade do JPEG.
+      // Uma foto de 4 MB fica normalmente com 100–300 KB.
+      final picked = await ImagePicker().pickImage(
+        source: source,
+        maxWidth: 1000,
+        maxHeight: 1500,
+        imageQuality: 75,
+      );
+      if (picked == null || !mounted) return; // cancelou
+
+      setState(() => _pickedCover = File(picked.path));
+    } on PlatformException catch (e) {
+      // Ex.: camera_access_denied quando a permissão é recusada
+      debugPrint('Image picker error [${e.code}]: ${e.message}');
+      if (!mounted) return;
+      showSnack(
+        context,
+        e.code == 'camera_access_denied'
+            ? 'Camera permission was denied. Allow it in the phone settings.'
+            : 'Could not get the photo. Please try again.',
+        isError: true,
+      );
+    }
+  }
+
+  void _removeCover() {
+    setState(() {
+      _coverUrl = null;
+      _pickedCover = null;
+    });
+  }
+
+  // ------------------------------------------------------------ GRAVAR
+
   Future<void> _save() async {
     // Fecha o teclado e mostra os erros de validação, se houver
     FocusScope.of(context).unfocus();
@@ -237,14 +308,40 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
     final messenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context);
 
-    final book = _buildBookFromForm();
     setState(() => _isSaving = true);
 
+    // Um livro novo precisa já de id, para a foto ir para a pasta dele
+    final bookId = widget.book?.id ?? provider.newBookId();
+    String? coverUrl = _coverUrl;
+    String? uploadedUrl; // para apagar se a gravação falhar depois
+
     try {
+      // 1. Enviar a foto, se houver uma nova
+      final photo = _pickedCover;
+      if (photo != null) {
+        setState(() => _uploadProgress = 0);
+        uploadedUrl = await provider.uploadCover(
+          bookId,
+          photo,
+          onProgress: (progress) {
+            if (mounted) setState(() => _uploadProgress = progress);
+          },
+        );
+        coverUrl = uploadedUrl;
+      }
+
+      // 2. Gravar o livro no Firestore
+      final book = _buildBookFromForm(id: bookId, coverUrl: coverUrl);
       if (_isEditing) {
         await provider.updateBook(book);
       } else {
         await provider.addBook(book);
+      }
+
+      // 3. Limpeza: a foto antiga do Storage deixou de ser usada
+      final oldCover = widget.book?.coverUrl;
+      if (oldCover != null && oldCover != coverUrl) {
+        await provider.deleteImage(oldCover);
       }
 
       messenger.showSnackBar(
@@ -255,16 +352,29 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
         ),
       );
       navigator.pop(book);
+    } on StorageException catch (e) {
+      // O envio da foto falhou: nada foi gravado
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        _uploadProgress = null;
+      });
+      await showErrorDialog(context, e.message);
     } on BookServiceException catch (e) {
       if (e.isOffline) {
         // Sem rede a escrita fica guardada no telemóvel e sincroniza depois,
         // por isso fechamos o ecrã na mesma, só com um aviso.
         messenger.showSnackBar(SnackBar(content: Text(e.message)));
-        navigator.pop(book);
+        navigator.pop();
         return;
       }
+      // A foto foi enviada mas o livro não foi gravado: não deixar órfã
+      if (uploadedUrl != null) await provider.deleteImage(uploadedUrl);
       if (!mounted) return;
-      setState(() => _isSaving = false);
+      setState(() {
+        _isSaving = false;
+        _uploadProgress = null;
+      });
       await showErrorDialog(context, e.message);
     }
   }
@@ -285,7 +395,8 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
         _genre != _initialGenre ||
         _status != (book?.status ?? ReadingStatus.wantToRead) ||
         _rating != (book?.rating ?? 0) ||
-        _coverUrl != book?.coverUrl;
+        _coverUrl != book?.coverUrl ||
+        _pickedCover != null;
   }
 
   /// Chamado no botão de voltar / Cancel: pede confirmação se houver
@@ -330,7 +441,7 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
                 child: ListView(
                   padding: const EdgeInsets.all(16),
                   children: [
-                    _buildOpenLibraryCard(),
+                    _buildCoverCard(),
                     const SizedBox(height: 16),
                     _buildTextFields(),
                     const SizedBox(height: 16),
@@ -351,6 +462,10 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
                       textCapitalization: TextCapitalization.sentences,
                     ),
                     const SizedBox(height: 16),
+                    if (_uploadProgress != null) ...[
+                      _buildUploadProgress(),
+                      const SizedBox(height: 16),
+                    ],
                     _buildActions(),
                   ],
                 ),
@@ -362,28 +477,41 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
     );
   }
 
-  /// Capa atual + botão para pesquisar na Open Library.
-  Widget _buildOpenLibraryCard() {
+  /// Capa atual + botões para pesquisar, ler o código de barras e fotografar.
+  Widget _buildCoverCard() {
     final theme = Theme.of(context);
+    final busy = _isSaving || _isLookingUp;
+    final hasCover = _coverUrl != null || _pickedCover != null;
 
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            BookCover(url: _coverUrl),
+            // Foto escolhida (ainda no telemóvel) ou capa com URL
+            _pickedCover != null
+                ? ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: Image.file(
+                _pickedCover!,
+                width: 56,
+                height: 84,
+                fit: BoxFit.cover,
+              ),
+            )
+                : BookCover(url: _coverUrl),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    'Fill in from Open Library',
-                    style: theme.textTheme.titleSmall,
-                  ),
+                  Text('Book details and cover',
+                      style: theme.textTheme.titleSmall),
                   const SizedBox(height: 2),
                   Text(
-                    'Find the title, author, pages and cover automatically.',
+                    'Search Open Library, scan the barcode, '
+                        'or take a photo of the cover.',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -391,22 +519,15 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
+                    runSpacing: 4,
                     children: [
                       OutlinedButton.icon(
-                        onPressed: _isSaving ? null : _searchOpenLibrary,
+                        onPressed: busy ? null : _searchOpenLibrary,
                         icon: const Icon(Icons.travel_explore),
                         label: const Text('Search'),
                       ),
-                      if (_coverUrl != null)
-                        TextButton(
-                          onPressed: _isSaving
-                              ? null
-                              : () => setState(() => _coverUrl = null),
-                          child: const Text('Remove cover'),
-                        ),
                       OutlinedButton.icon(
-                        onPressed:
-                        _isSaving || _isLookingUp ? null : _scanBarcode,
+                        onPressed: busy ? null : _scanBarcode,
                         icon: _isLookingUp
                             ? const SizedBox(
                           width: 16,
@@ -416,6 +537,16 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
                             : const Icon(Icons.qr_code_scanner),
                         label: const Text('Scan'),
                       ),
+                      OutlinedButton.icon(
+                        onPressed: busy ? null : _chooseCoverPhoto,
+                        icon: const Icon(Icons.photo_camera_outlined),
+                        label: const Text('Photo'),
+                      ),
+                      if (hasCover)
+                        TextButton(
+                          onPressed: busy ? null : _removeCover,
+                          child: const Text('Remove cover'),
+                        ),
                     ],
                   ),
                 ],
@@ -424,6 +555,24 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  /// Barra de progresso enquanto a foto é enviada para o Storage.
+  Widget _buildUploadProgress() {
+    final progress = _uploadProgress ?? 0;
+    final percent = (progress * 100).round();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Uploading cover… $percent%'),
+        const SizedBox(height: 6),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: LinearProgressIndicator(value: progress, minHeight: 8),
+        ),
+      ],
     );
   }
 

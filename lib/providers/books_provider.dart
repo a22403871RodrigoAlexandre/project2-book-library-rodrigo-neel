@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import 'dart:io';
+import '../services/storage_service.dart';
 import '../models/book.dart';
 import '../services/firestore_service.dart';
 import '../models/reading_session.dart';
@@ -19,9 +21,10 @@ enum BookSort {
 /// Estado partilhado entre ecrãs: utilizador atual, filtro de estado,
 /// pesquisa, ordenação e operações CRUD.
 class BooksProvider extends ChangeNotifier {
-  BooksProvider(this._service);
+  BooksProvider(this._service, this._storage);
 
   final FirestoreService _service;
+  final StorageService _storage;
 
   String? _userId; // null = ninguém com sessão iniciada
   bool _disposed = false;
@@ -171,8 +174,33 @@ class BooksProvider extends ChangeNotifier {
   Future<void> updateBook(Book book) =>
       _service.updateBook(_currentUserId, book);
 
-  Future<void> deleteBook(String id) =>
-      _service.deleteBook(_currentUserId, id);
+  /// Apaga o livro (e as sessões) no Firestore e depois as fotos no Storage.
+  Future<void> deleteBook(String id) async {
+    final userId = _currentUserId;
+    await _service.deleteBook(userId, id);
+    // Limpeza das fotos: se falhar, o livro já foi apagado na mesma
+    await _storage.deleteBookFolder(userId, id);
+  }
+
+  // ------------------------------------------------------------ STORAGE
+
+  String newBookId() => _service.newBookId(_currentUserId);
+
+  Future<String> uploadCover(
+      String bookId,
+      File file, {
+        void Function(double progress)? onProgress,
+      }) {
+    return _storage.uploadBookCover(
+      userId: _currentUserId,
+      bookId: bookId,
+      file: file,
+      onProgress: onProgress,
+    );
+  }
+
+  /// Apaga uma imagem do Storage (ignora capas que vêm da Open Library).
+  Future<void> deleteImage(String url) => _storage.deleteByUrl(url);
 
   // ------------------------------------------------- SESSÕES DE LEITURA
 

@@ -9,6 +9,7 @@ import 'providers/settings_provider.dart';
 import 'screens/auth/auth_gate.dart';
 import 'services/auth_service.dart';
 import 'services/firestore_service.dart';
+import 'services/storage_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -27,8 +28,7 @@ Future<void> main() async {
         // ProxyProviders: sempre que o AuthProvider muda (entra/sai alguém),
         // passam o novo uid aos providers que dependem do utilizador.
         ChangeNotifierProxyProvider<AuthProvider, BooksProvider>(
-          create: (_) => BooksProvider(firestoreService),
-          update: (_, auth, books) => books!..updateUser(auth.user?.uid),
+          create: (_) => BooksProvider(firestoreService, StorageService()),          update: (_, auth, books) => books!..updateUser(auth.user?.uid),
         ),
         ChangeNotifierProxyProvider<AuthProvider, SettingsProvider>(
           create: (_) => SettingsProvider(firestoreService),

@@ -153,11 +153,18 @@ class FirestoreService {
 
   // -------------------------------------------------------------- CREATE
 
-  /// Grava um livro novo e devolve o id gerado.
+  /// Gera um id novo para um livro, antes de o gravar.
+  /// Serve para enviar a capa para a pasta do livro antes de ele existir.
+  String newBookId(String userId) => _booksOf(userId).doc().id;
+
+  /// Grava um livro novo e devolve o id. Usa o id do livro se já tiver um
+  /// (gerado com newBookId), senão gera um.
   Future<String> addBook(String userId, Book book) async {
     // doc() sem argumentos gera o id já no telemóvel,
     // por isso temos o id mesmo que a gravação fique pendente (offline).
-    final docRef = _booksOf(userId).doc();
+    final docRef = book.id != null
+        ? _booksOf(userId).doc(book.id)
+        : _booksOf(userId).doc();
     await _runWrite(() => docRef.set(book.toFirestore()));
     return docRef.id;
   }

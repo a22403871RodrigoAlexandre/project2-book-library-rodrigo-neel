@@ -1,0 +1,20 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // Cada utilizador só acede à sua pasta: users/{userId}/...
+    match /users/{userId}/{allPaths=**} {
+      allow read, delete: if request.auth != null && request.auth.uid == userId;
+
+      // Só imagens, e no máximo 5 MB (a app envia fotos comprimidas,
+      // normalmente com menos de 300 KB)
+      allow create, update: if request.auth != null
+          && request.auth.uid == userId
+          && request.resource.size < 5 * 1024 * 1024
+          && request.resource.contentType.matches('image/.*');
+    }
+
+    // Tudo o resto fica bloqueado
+  }
+}
