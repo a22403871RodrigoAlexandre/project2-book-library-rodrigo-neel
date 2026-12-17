@@ -47,7 +47,9 @@ class Book {
   final ReadingStatus status;
   final int rating; // 0 = sem rating, 1 a 5 estrelas
   final String notes;
-  final String? coverUrl; // vem da Open Library (opcional)
+  final String? coverUrl; // da Open Library ou, mais tarde, do Storage
+  final String? isbn; // do código de barras ou da Open Library
+  final String? workKey; // id da obra na Open Library, ex.: "/works/OL82563W"
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -62,6 +64,8 @@ class Book {
     this.rating = 0,
     this.notes = '',
     this.coverUrl,
+    this.isbn,
+    this.workKey,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -83,6 +87,8 @@ class Book {
       rating: (data['rating'] as num?)?.toInt() ?? 0,
       notes: data['notes'] as String? ?? '',
       coverUrl: data['coverUrl'] as String?,
+      isbn: data['isbn'] as String?,
+      workKey: data['workKey'] as String?,
       createdAt: (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       updatedAt: (data['updatedAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
     );
@@ -102,12 +108,14 @@ class Book {
       'rating': rating,
       'notes': notes,
       'coverUrl': coverUrl,
+      'isbn': isbn,
+      'workKey': workKey,
       'createdAt': Timestamp.fromDate(createdAt),
       'updatedAt': Timestamp.fromDate(updatedAt),
     };
   }
 
-  /// Devolve uma cópia com alguns campos alterados (usado ao editar).
+  /// Devolve uma cópia com alguns campos alterados.
   Book copyWith({
     String? title,
     String? author,
@@ -118,6 +126,8 @@ class Book {
     int? rating,
     String? notes,
     String? coverUrl,
+    String? isbn,
+    String? workKey,
     DateTime? updatedAt,
   }) {
     return Book(
@@ -131,6 +141,8 @@ class Book {
       rating: rating ?? this.rating,
       notes: notes ?? this.notes,
       coverUrl: coverUrl ?? this.coverUrl,
+      isbn: isbn ?? this.isbn,
+      workKey: workKey ?? this.workKey,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );

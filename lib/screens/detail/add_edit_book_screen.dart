@@ -5,18 +5,26 @@ import '../../models/book.dart';
 import '../../models/open_library_book.dart';
 import '../../providers/books_provider.dart';
 import '../../services/firestore_service.dart';
-import '../../widgets/specific/book_widgets.dart';
 import '../../widgets/common/dialogs.dart';
+import '../../widgets/specific/book_widgets.dart';
 import '../search/book_search_screen.dart';
 
 /// Formulário único para adicionar e editar livros.
-/// Sem `book` é um livro novo; com `book` os campos vêm preenchidos.
-/// Ao gravar com sucesso, o ecrã fecha e devolve o livro gravado
-/// (útil ao editar: o ecrã de detalhe pode mostrar logo a versão nova).
+/// - Sem `book` é um livro novo; com `book` os campos vêm preenchidos.
+/// - Com `prefill` (livro novo), começa preenchido com dados da Open Library,
+///   por exemplo quando se adiciona um livro sugerido.
+/// Ao gravar com sucesso, o ecrã fecha e devolve o livro gravado.
 class AddEditBookScreen extends StatefulWidget {
-  const AddEditBookScreen({super.key, this.book});
+  const AddEditBookScreen({
+    super.key,
+    this.book,
+    this.prefill,
+    this.prefillGenre,
+  });
 
   final Book? book;
+  final OpenLibraryBook? prefill;
+  final String? prefillGenre;
 
   @override
   State<AddEditBookScreen> createState() => _AddEditBookScreenState();
@@ -36,6 +44,8 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
   late ReadingStatus _status;
   late int _rating;
   String? _coverUrl; // vem da Open Library
+  String? _isbn; // vem do código de barras ou da Open Library
+  String? _workKey; // permite ir buscar a descrição à Open Library
   bool _isSaving = false;
 
   bool get _isEditing => widget.book != null;
@@ -52,14 +62,20 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
     );
     _notesController = TextEditingController(text: book?.notes ?? '');
 
-    // Se o género guardado não estiver na lista, o Dropdown rebentava.
-    _initialGenre = book != null && kGenres.contains(book.genre)
-        ? book.genre
-        : 'Other';
+    // Se o género não estiver na lista, o Dropdown rebentava.
+    final startGenre = book?.genre ?? widget.prefillGenre;
+    _initialGenre =
+    startGenre != null && kGenres.contains(startGenre) ? startGenre : 'Other';
     _genre = _initialGenre;
     _status = book?.status ?? ReadingStatus.wantToRead;
     _rating = book?.rating ?? 0;
     _coverUrl = book?.coverUrl;
+    _isbn = book?.isbn;
+    _workKey = book?.workKey;
+
+    // Livro novo vindo de uma sugestão: começa já preenchido
+    final prefill = widget.prefill;
+    if (book == null && prefill != null) _applyOpenLibraryBook(prefill);
   }
 
   @override
@@ -101,7 +117,7 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
     final pages = int.parse(_pagesController.text.trim());
     final notes = _notesController.text.trim();
 
-    // Ao editar, mantém o id e a data de criação originais.
+    // Ao editar, mantém o id, a data de criação e o progresso de leitura.
     // (Não usamos copyWith porque ele não consegue pôr a capa a null
     // quando o utilizador a remove.)
     final existing = widget.book;
@@ -111,16 +127,36 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
       author: author,
       genre: _genre,
       pages: pages,
+      currentPage: existing?.currentPage ?? 0,
       status: _status,
       rating: _rating,
       notes: notes,
       coverUrl: _coverUrl,
+      isbn: _isbn,
+      workKey: _workKey,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     );
   }
 
   // ------------------------------------------------------- OPEN LIBRARY
+
+  /// Copia os dados de um livro da Open Library para o formulário.
+  /// Usado pela pesquisa, pelas sugestões e pelo código de barras.
+  /// Quem chama é que faz o setState (no initState não se pode).
+  void _applyOpenLibraryBook(OpenLibraryBook result) {
+    _titleController.text = result.title;
+    if (result.authorText.isNotEmpty) {
+      _authorController.text = result.authorText;
+    }
+    // Se a Open Library não souber as páginas, mantém o que já estava
+    if (result.pages != null && result.pages! > 0) {
+      _pagesController.text = result.pages.toString();
+    }
+    _coverUrl = result.coverUrl(size: 'L') ?? _coverUrl;
+    _workKey = result.workKey ?? _workKey;
+    _isbn = result.isbn ?? _isbn;
+  }
 
   /// Abre a pesquisa da Open Library e preenche o formulário
   /// com o livro escolhido.
@@ -138,17 +174,7 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
     );
     if (result == null || !mounted) return;
 
-    setState(() {
-      _titleController.text = result.title;
-      if (result.authorText.isNotEmpty) {
-        _authorController.text = result.authorText;
-      }
-      // Se a Open Library não souber as páginas, mantém o que já estava
-      if (result.pages != null && result.pages! > 0) {
-        _pagesController.text = result.pages.toString();
-      }
-      _coverUrl = result.coverUrl(size: 'L') ?? _coverUrl;
-    });
+    setState(() => _applyOpenLibraryBook(result));
 
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
@@ -213,6 +239,9 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
 
   /// Há alterações por gravar em relação ao estado inicial?
   bool _hasUnsavedChanges() {
+    // Um livro sugerido ainda não foi gravado: sair seria perdê-lo
+    if (widget.prefill != null && !_isEditing) return true;
+
     final book = widget.book;
     return _titleController.text.trim() != (book?.title ?? '') ||
         _authorController.text.trim() != (book?.author ?? '') ||
@@ -421,7 +450,7 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
           onChanged: _isSaving
               ? null
               : (value) =>
-                    setState(() => _status = value ?? ReadingStatus.wantToRead),
+              setState(() => _status = value ?? ReadingStatus.wantToRead),
         ),
       ],
     );
@@ -470,10 +499,10 @@ class _AddEditBookScreenState extends State<AddEditBookScreen> {
             onPressed: _isSaving ? null : _save,
             icon: _isSaving
                 ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
                 : const Icon(Icons.save),
             label: Text(_isEditing ? 'Save changes' : 'Add book'),
           ),
